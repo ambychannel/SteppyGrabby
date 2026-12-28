@@ -9,6 +9,7 @@ namespace GrabbySlappy;
 /// <summary>What this fork keeps in the settings (Settings.Fork).</summary>
 public sealed class ForkSettings {
     public int FeetKey, BiteKey, ScratchKey, BendKey;       // held: the mouse is the feet's, the teeth's, the nails'; with the wheel: bent over. 0 = not set
+    public int GrabKey, PickKey;                            // held: the hands take along what they hold; pressed: whose body the mouse takes
     public bool FeetStay = true;                            // a foot let go of stays where it was put
     public float FootSpot = 0.6f;                           // which bit of the sole goes there: 0 the heel, 1 the ball of the foot
     public float StompStrength = 1f;
@@ -19,8 +20,22 @@ public sealed class ForkSettings {
     public float MarkMinutes = 10f, MarkStrength = 0.85f;
     public Vector3 MarkColour = new(0.62f, 0.09f, 0.11f);
     public float BiteOpen = 0.75f;
+    public bool GripHorns = true;                           // a hand on a horn closes round it
+    public bool FreeReach = true;                           // your hands go anywhere and stay there, whatever an arm would have to say
+    public float ArmStretch = 0.5f;                         // ...and get this much longer for it (0.5: half as long again)
+    public bool ExactSpot = true;                           // a hand goes to the very spot under the mouse, not to the nearest of the skin's points
+    public bool HoldHead = true;                            // hair on a head: the head's held through it - no lock of it pulled
+    public int PickWho;                                     // whose body the mouse takes: Plugin.PickAnyone, PickThem, PickMe
+    public bool WheelTurns = true;                          // the grab key and the wheel: a hand that's resting turns
+    public bool KeepTweak;                                  // a hand moved by hand: the next grab starts so too
+    public bool GrabStays = true;                           // the button let go of, the hand keeps hold of what it's pulling
+    public float GrabWeight = 0.35f;                        // how heavy what you pull is: 0 at once after the hand, 1 dragging behind
+    public float GrabLoose = 0.5f;                          // how loosely a body hangs together: 0 stiff, 1 floppy
+    public bool MoveMe = true;                              // pairs' grabs move you
     public List<string> BitePairs = new();                  // (the pairs who may bite without asking, by their code)
     public List<string> Commands = new();                   // (your own command buttons: QuickKeys.cs)
+
+    internal const float StretchMost = 2f;
 
     /// <summary>Read from a file anyone can write in: everything back within what's possible.</summary>
     internal ForkSettings Tidy() {
@@ -32,6 +47,9 @@ public sealed class ForkSettings {
         MarkMinutes = In(MarkMinutes, 0.5f, 120, 10); MarkStrength = In(MarkStrength, 0.1f, 1, 0.85f);
         MarkColour = new(In(MarkColour.X, 0, 1, 0.62f), In(MarkColour.Y, 0, 1, 0.09f), In(MarkColour.Z, 0, 1, 0.11f));
         BiteOpen = In(BiteOpen, 0.2f, 1, 0.75f);
+        ArmStretch = In(ArmStretch, 0, StretchMost, 0.5f);
+        GrabWeight = In(GrabWeight, 0, 1, 0.35f); GrabLoose = In(GrabLoose, 0, 1, 0.5f);
+        PickWho = Math.Clamp(PickWho, Plugin.PickAnyone, Plugin.PickMe);
         BitePairs ??= new(); Commands ??= new();
         BitePairs.RemoveAll(string.IsNullOrWhiteSpace); Commands.RemoveAll(c => string.IsNullOrWhiteSpace(c) || !c.StartsWith('/'));
         return this;
@@ -55,8 +73,13 @@ public sealed partial class Plugin {
         public double PickAt = -100;
         public int Picks, Claws;                                    // (Claws: 1 the left hand's nails, 2 the right's)
         public bool MarksOff, Heard;                                // (no marks on them; Heard: they have the fork)
+        public float Arms = -1f;                                    // (a pair's: their arms go anywhere, this much longer for it. Below 0: they don't - ForkHands.cs)
+        public readonly HandTweak[] Tweaks = new HandTweak[2];      // (a pair's: their hands, as they've moved them)
+        public readonly SkinPlace[] Places = new SkinPlace[2];      // (...and where exactly they've put them)
+        public readonly Vector3?[] Pulls = new Vector3?[2];         // (...and where each pulls what it holds: from their feet, as they're turned)
+        public bool NotMoved;                                       // (nobody's grab moves them)
         public bool Any => Over != 0 || Side != 0 || Twist != 0 || Depth > 0 || Feet[0] != null || Feet[1] != null;
-        public void Still() { Over = Side = Twist = Depth = 0; Feet[0] = Feet[1] = null; Said[0] = Said[1] = null; Claws = 0; }
+        public void Still() { Over = Side = Twist = Depth = 0; Feet[0] = Feet[1] = null; Said[0] = Said[1] = null; Claws = 0; Arms = -1f; Tweaks[0] = Tweaks[1] = default; Places[0] = Places[1] = default; Pulls[0] = Pulls[1] = null; NotMoved = false; }
     }
 
     private readonly BodyExtras forkMine = new();
@@ -66,12 +89,18 @@ public sealed partial class Plugin {
 
     private const int ForkMarksSent = 6;             // (your newest: how many go along)
     private const double ForkMarkSentFor = 90;       // (s: long enough for everyone near to have heard of it)
-    private const string ForkStill = ",\"sgx\":{\"v\":1}";
+    private const int ForkNailsSentMost = 1100;      // (letters: a state has room for 7,900, all of it together)
+    private (int Arms, string Text) forkStill = (-2, string.Empty);   // (by how far your arms go)
 
     private string ForkState() {
         var m = forkMine;
         // (nothing going on: said as it always is, not put together anew - it's asked for some 30 times a second)
-        if(!m.Any && m.Picks == 0 && m.Claws == 0 && m.Stomps[0] + m.Stomps[1] == 0 && Fork.MarksOnMe && forkMarks.Length == 0) return ForkStill;
+        if(!m.Any && m.Picks == 0 && m.Claws == 0 && m.Stomps[0] + m.Stomps[1] == 0 && Fork.MarksOnMe && Fork.MoveMe && forkMarks.Length == 0 && !Said(handsOwn[0]) && !Said(handsOwn[1])) {
+            var arms = Fork.FreeReach ? (int)MathF.Round(Fork.ArmStretch * 100f) : -1;
+            if(forkStill.Arms != arms) forkStill = (arms, arms < 0 ? ",\"sgx\":{\"v\":1}" : $",\"sgx\":{{\"v\":1,\"hr\":{arms}}}");
+            return forkStill.Text;
+        }
+        static bool Said(HandHold? hold) => hold != null && (hold.Tweak.Any || hold.Place.On || hold.Pull != null);
         var text = new StringBuilder(",\"sgx\":{\"v\":1");
         if(m.Over != 0 || m.Side != 0 || m.Twist != 0 || m.Picks > 0)
             text.Append(FormattableString.Invariant($",\"b\":[{m.Over:0.#},{m.Side:0.#},{m.Twist:0.#},{m.Curl:0.##},{m.Knees:0.##},{m.LookUp:0.##}]"));
@@ -96,6 +125,8 @@ public sealed partial class Plugin {
             text.Append(feet++ == 0 ? ",\"f\":[" : ",").Append(one);
         }
         if(feet > 0) text.Append(']');
+        ForkHandsState(text);
+        ForkPullsState(text);
         ForkMarksState(text);
         return text.Append('}').ToString();
     }
@@ -124,6 +155,8 @@ public sealed partial class Plugin {
         }
         to.Claws = Int(x, "c", 0) & 3;
         to.MarksOff = Int(x, "mo", 0) == 1;
+        ReceiveForkHands(to, x);
+        ReceiveForkPulls(to, x);
         FootSaid? left = null, right = null;
         if(List(x, "f", 1, out var f)) foreach(var one in f.EnumerateArray()) {
             if(one.ValueKind != JsonValueKind.Array || one.GetArrayLength() < 6 || !one[0].NumInt32(out var side) || side is not (0 or 1) || one[1].ValueKind != JsonValueKind.String) continue;
@@ -189,8 +222,16 @@ public sealed partial class Plugin {
         UpdateForkBend();
         UpdateForkBreath();
         UpdateForkFeet();
+        UpdateForkGrab();
+        UpdateForkPickKey();
         UpdateForkScratch();
         UpdateForkMarks();
+        foreach(var remote in remotes.Values)
+            for(var side = 0; side < 2; side++) {
+                if(remote.Hands[side] is not { } theirs) continue;
+                theirs.Tweak = remote.Extras.Tweaks[side];
+                if(theirs.Place != remote.Extras.Places[side]) (theirs.Place, theirs.AnchorWheel) = (remote.Extras.Places[side], float.NaN);   // (lands again there, gliding over)
+            }
         foreach(var remote in remotes.Values) {
             if(remote.Owner == 0) continue;
             for(var side = 0; side < 2; side++) {
@@ -210,6 +251,7 @@ public sealed partial class Plugin {
     /// <summary>Let go of everything (all: the plugin off, logged out): the feet down, upright again. Breathing goes on unless it's all.</summary>
     private void ForkStop(bool all) {
         ForkFeetOff();
+        ForkPullsOff();
         forkMine.Over = forkMine.Side = forkMine.Twist = 0;
         if(!all) return;
         forkMine.Depth = 0;
@@ -228,5 +270,5 @@ public sealed partial class Plugin {
         }
     }
     private readonly HashSet<string> forkBroken = new();
-    private Action? forkBodiesStep, forkFeetStep, forkClawsStep, forkJawsStep, forkMarksStep;   // (made once: Plugin.cs)
+    private Action? forkBodiesStep, forkGrabsStep, forkFeetStep, forkClawsStep, forkJawsStep, forkMarksStep;   // (made once: Plugin.cs)
 }

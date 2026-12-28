@@ -1834,6 +1834,7 @@ public sealed partial class Plugin : IDalamudPlugin {
             using(Time("tipsy")) TipsyBodies();
             using(Time("passed out")) OutBodies();
             using(Time("fork: bodies")) ForkStep("bending and breathing", forkBodiesStep ??= ApplyForkBodies);   // (before the hands: they hold on to what they hold)
+            using(Time("fork: grabs")) ForkStep("grabbing", forkGrabsStep ??= ApplyForkGrabs);
             HeadTrace("crouch-first");
             // (the test toy in your hands: placed first - the hands hold it where it is this frame)
             if(DpsPropInHands) using(Time("dps prop")) ApplyDpsProp();

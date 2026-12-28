@@ -35,7 +35,7 @@ public sealed partial class Plugin {
     // ---------------------------------------------------------------- the mouse's modes
 
     internal bool ForkScratching => forkMouse == ForkMouse.Scratch || HotDown("scratch", Fork.ScratchKey) && !typingNow;
-    private bool forkMouseUsed;      // (the feet have the mouse this frame)
+    private bool forkMouseUsed, forkMouseGrabs;      // (the feet have the mouse this frame; Grab has)
 
     private void ForkMode(ForkMouse mode) {
         forkMouse = forkMouse == mode ? ForkMouse.Hands : mode;
@@ -43,14 +43,15 @@ public sealed partial class Plugin {
     }
 
     /// <summary>(Interaction.cs) One of the fork's mouse keys is held: the clicks are ours, as with the grab key.</summary>
-    private bool ForkKeyHeld() => CapturingKey == 0 && (HotDown("feet", Fork.FeetKey) || HotDown("bite", Fork.BiteKey) || HotDown("scratch", Fork.ScratchKey));
+    private bool ForkKeyHeld() => CapturingKey == 0 && (HotDown("feet", Fork.FeetKey) || HotDown("bite", Fork.BiteKey) || HotDown("scratch", Fork.ScratchKey) || HotDown("pull", Fork.GrabKey));
 
-    /// <summary>(Interaction.cs) Whose the mouse is while a key's held: the feet's or the teeth's - or, false for both, the hands'.</summary>
-    private (bool Feet, bool Bite) ForkTakesMouse(bool held, bool grab) {
-        if(!held) return (false, false);
-        if(CapturingKey == 0 && HotDown("feet", Fork.FeetKey)) return (true, false);
-        if(CapturingKey == 0 && HotDown("bite", Fork.BiteKey)) return (false, true);
-        return (grab && forkMouse == ForkMouse.Feet, grab && forkMouse == ForkMouse.Bite);
+    /// <summary>(Interaction.cs) Whose the mouse is while a key's held: the feet's, the teeth's, Grab's - or, false for all, the hands'.</summary>
+    private (bool Feet, bool Bite, bool Grab) ForkTakesMouse(bool held, bool grab) {
+        if(!held) return (false, false, false);
+        if(CapturingKey == 0 && HotDown("feet", Fork.FeetKey)) return (true, false, false);
+        if(CapturingKey == 0 && HotDown("bite", Fork.BiteKey)) return (false, true, false);
+        if(CapturingKey == 0 && HotDown("pull", Fork.GrabKey)) return (false, false, true);
+        return (grab && forkMouse == ForkMouse.Feet, grab && forkMouse == ForkMouse.Bite, grab && forkMouse == ForkMouse.Grab);
     }
 
     // ---------------------------------------------------------------- on the bar
@@ -99,9 +100,16 @@ public sealed partial class Plugin {
     private IEnumerable<QuickAction> QuickMoves() {
         QuickAction Mode(string id, string label, FontAwesomeIcon icon, ForkMouse mode, Func<int> key, string tip) =>
             Move(id, label, icon, () => forkMouse == mode, () => ForkMode(mode), tip, () => forkMouse == mode ? "Back to hands" : "Use with the grab key") with { Key = key };
+        yield return Mode("grab", "Grab mode", FontAwesomeIcon.HandRock, ForkMouse.Grab, () => Fork.GrabKey, "What you take hold of comes along: a head, an arm, a leg, all of them. Hold and drag, then walk off with it. A click lets go.");
+        yield return Move("grabgo", "Let go of grabs", FontAwesomeIcon.HandPaper, () => ForkPullsAny, () => ForkPullsOff(), "Both hands let go of what they were pulling along.");
         yield return Mode("feet", "Feet mode", FontAwesomeIcon.ShoePrints, ForkMouse.Feet, () => Fork.FeetKey, "The grab key moves your feet: left and right button, a foot each. Hold to place, click to stomp.");
         yield return Mode("bite", "Bite mode", FontAwesomeIcon.Tooth, ForkMouse.Bite, () => Fork.BiteKey, "The grab key bites where you click. Leaves a mark.");
         yield return Mode("scratch", "Scratch mode", FontAwesomeIcon.Paw, ForkMouse.Scratch, () => Fork.ScratchKey, "Hands resting on skin dig their nails in. Slide one to scratch.");
+        yield return Move("hands", "Move hands", FontAwesomeIcon.HandPaper, () => ForkMovableHand(0)?.Tweak.Any == true || ForkMovableHand(1)?.Tweak.Any == true, () => forkWindow.IsOpen = true, "Sliders to turn, shift and close a hand that's on someone.");
+        yield return Move("pickthem", "Only them", FontAwesomeIcon.UserFriends, () => Fork.PickWho == PickThem, () => ForkPickWho(PickThem), "The mouse goes through your own body: up close it's theirs you get hold of. Again: anyone.");
+        yield return Move("pickme", "Only me", FontAwesomeIcon.User, () => Fork.PickWho == PickMe, () => ForkPickWho(PickMe), "The mouse only takes your own body. Again: anyone.");
+        yield return Move("hair", "Head or hair", FontAwesomeIcon.HeadSideMask, () => Fork.HoldHead, () => { Fork.HoldHead = !Fork.HoldHead; Save(); }, "On: a click on someone's hair holds the head. Off: it pulls that lock.", () => Fork.HoldHead ? "Pull hair instead" : "Hold the head");
+        yield return Move("handsback", "Hands as they were", FontAwesomeIcon.Undo, null, () => { for(var side = 0; side < 2; side++) if(ForkMovableHand(side) is { } hold) ForkTweak(hold, default); }, "Both hands back to how they lay before you moved them.");
         yield return Move("stompl", "Stomp left", FontAwesomeIcon.AngleDoubleDown, null, () => ForkStompHere(0), "Stomps with the left foot where it's put, or right in front of you.") with { Letter = "L" };
         yield return Move("stompr", "Stomp right", FontAwesomeIcon.AngleDoubleDown, null, () => ForkStompHere(1), "Stomps with the right foot where it's put, or right in front of you.") with { Letter = "R" };
         yield return Move("feetdown", "Feet down", FontAwesomeIcon.Walking, () => forkMine.Feet[0] != null || forkMine.Feet[1] != null, () => ForkFeetOff(), "Both feet back to where you stand.");
@@ -117,7 +125,7 @@ public sealed partial class Plugin {
         yield return Move("up", "Crouch higher", FontAwesomeIcon.ChevronUp, null, () => crouchLevel = CrouchWheel(crouchLevel, -CrouchStep * 4), "Up a step.");
         yield return Move("stand", "Stand up", FontAwesomeIcon.Male, null, () => { crouchLevel = 0; ForkUpright(); ForkFeetOff(); }, "Out of a crouch, a bend, both feet down.");
         yield return Move("clean", "Wipe marks", FontAwesomeIcon.Eraser, () => forkMarks.Length > 0, () => ForkMarksClear(), "Every bite and scratch mark on your screen, gone.");
-        yield return Move("window", "Moves & marks", FontAwesomeIcon.SlidersH, () => forkWindow.IsOpen, () => forkWindow.Toggle(), "Sliders for feet, bending, breathing and marks.");
+        yield return Move("window", "Moves & marks", FontAwesomeIcon.SlidersH, () => forkWindow.IsOpen, () => forkWindow.Toggle(), "Sliders for hands, feet, bending, breathing and marks.");
     }
 
     private QuickAction Move(string id, string label, FontAwesomeIcon icon, Func<bool>? on, Action press, string tip, Func<string>? name = null) =>

@@ -6,6 +6,9 @@
 	</PropertyGroup>
 	<ItemGroup>
 		<Compile Include="..\..\source\Fork\BodyMath.cs" Link="BodyMath.cs"/>
+		<Compile Include="..\..\source\Fork\HornShape.cs" Link="HornShape.cs"/>
+		<Compile Include="..\..\source\Fork\SkinRay.cs" Link="SkinRay.cs"/>
+		<Compile Include="..\..\source\Fork\BodyPull.cs" Link="BodyPull.cs"/>
 		<Compile Include="..\..\source\BoneText.cs" Link="BoneText.cs"/>
 	</ItemGroup>
 </Project>

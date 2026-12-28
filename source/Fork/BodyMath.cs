@@ -33,6 +33,19 @@ internal static class BodyMath {
         return Quaternion.Normalize(new Quaternion(Vector3.Cross(from, to), 1f + dot));
     }
 
+    /// <summary>A turn as a vector - round what, how far - the short way; and back.</summary>
+    internal static Vector3 TurnBy(Quaternion q) {
+        q = Quaternion.Normalize(q);
+        if(q.W < 0f) q = Quaternion.Negate(q);
+        var round = new Vector3(q.X, q.Y, q.Z);
+        var sin = round.Length();
+        return sin < 1e-6f || !float.IsFinite(sin) ? Vector3.Zero : round * (2f * MathF.Atan2(sin, q.W) / sin);
+    }
+    internal static Quaternion TurnOf(Vector3 by) {
+        var angle = by.Length();
+        return angle < 1e-6f || !float.IsFinite(angle) ? Quaternion.Identity : Quaternion.CreateFromAxisAngle(by / angle, angle);
+    }
+
     // ---------------------------------------------------------------- a leg (or an arm)
 
     /// <summary>Where a limb's middle and end joints go. Short: how far the end stays from what was asked, in the same units.</summary>
@@ -52,6 +65,13 @@ internal static class BodyMath {
         var bend = MathF.Acos(Math.Clamp((upper * upper + far * far - lower * lower) / (2f * upper * far), -1f, 1f));
         var middle = root + (along * MathF.Cos(bend) + outward * MathF.Sin(bend)) * upper;
         return new(middle, root + along * far, MathF.Max(0f, asked - far));
+    }
+
+    /// <summary>How much longer an arm gets for something that far off, in its own lengths. It starts a little before it's straight and straightens out
+    /// bit by bit from there: an arm that's all but straight throws its elbow about.</summary>
+    internal static float ArmGrows(float far) {
+        const float from = .9f, over = 1f - from;
+        return far <= from ? 0f : MathF.Max(0f, far / (1f - over * MathF.Exp(-(far - from) / over)) - 1f);
     }
 
     // ---------------------------------------------------------------- a foot on a surface
@@ -200,6 +220,100 @@ internal static class BodyMath {
 
     /// <summary>How thick a scratch is that far along it (0 to 1): in quickly, trailing off.</summary>
     internal static float ScratchThick(float along) => MathF.Min(Smooth(along / 0.08f), 0.25f + 0.75f * (1f - Smooth((along - 0.55f) / 0.45f)));
+
+    // ---- what each nail leaves: a line of its own, through places on the skin at rest
+
+    internal const int NailPoints = 16, NailLines = 8;                  // (in one line; lines in one mark)
+    private const float NailUnit = 0.00025f;                            // (m: as fine as they're sent)
+    internal const float NailStep = 0.008f, NailGap = 0.030f, NailJump = 0.070f;   // (m: a new point; as far apart as two may be; lifted off and put down again)
+
+    /// <summary>Lines of places at rest as one short text: every line how many, where it starts, then each next one's way from the last.</summary>
+    internal static string NailsPacked(IReadOnlyList<Vector3[]> lines) {
+        var bytes = new List<byte>(256);
+        static short Whole(float v) => (short)Math.Clamp(MathF.Round(v / NailUnit), short.MinValue, short.MaxValue);
+        var count = 0;
+        foreach(var line in lines) {
+            if(line.Length < 2 || count++ >= NailLines) continue;
+            var n = Math.Min(line.Length, NailPoints);
+            bytes.Add((byte)n);
+            int x = Whole(line[0].X), y = Whole(line[0].Y), z = Whole(line[0].Z);
+            foreach(var v in new[] { x, y, z }) { bytes.Add((byte)v); bytes.Add((byte)(v >> 8)); }
+            for(var i = 1; i < n; i++) {
+                // (from where it's been put, not where it was: nothing adds up)
+                sbyte Off(float to, ref int at) { var by = Math.Clamp((int)MathF.Round(to / NailUnit) - at, -127, 127); at += by; return (sbyte)by; }
+                bytes.Add((byte)Off(line[i].X, ref x)); bytes.Add((byte)Off(line[i].Y, ref y)); bytes.Add((byte)Off(line[i].Z, ref z));
+            }
+        }
+        return Convert.ToBase64String(bytes.ToArray());
+    }
+
+    /// <summary>...and back. Null: not one of those.</summary>
+    internal static Vector3[][]? NailsRead(string? text) {
+        if(string.IsNullOrEmpty(text) || text.Length > 1200) return null;
+        var bytes = new byte[text.Length];
+        if(!Convert.TryFromBase64String(text, bytes, out var length)) return null;
+        var lines = new List<Vector3[]>();
+        for(var at = 0; at < length;) {
+            int n = bytes[at++];
+            if(n is < 2 or > NailPoints || at + 6 + (n - 1) * 3 > length || lines.Count >= NailLines) return null;
+            int Two() { var v = (short)(bytes[at] | bytes[at + 1] << 8); at += 2; return v; }
+            int x = Two(), y = Two(), z = Two();
+            var line = new Vector3[n];
+            line[0] = new Vector3(x, y, z) * NailUnit;
+            for(var i = 1; i < n; i++) {
+                x += (sbyte)bytes[at++]; y += (sbyte)bytes[at++]; z += (sbyte)bytes[at++];
+                line[i] = new Vector3(x, y, z) * NailUnit;
+            }
+            lines.Add(line);
+        }
+        return lines.Count > 0 ? lines.ToArray() : null;
+    }
+
+    /// <summary>One nail's line, a new place on it: added once it's far enough on (in pieces when it went a long way in one frame).
+    /// False: nothing new. Over: it's as long as one gets. Lifted: too far off to be the same scratch.</summary>
+    internal static bool NailMoves(List<Vector3> line, Vector3 to, out bool over, out bool lifted) {
+        over = lifted = false;
+        if(!float.IsFinite(to.X + to.Y + to.Z)) return false;
+        if(line.Count == 0) { line.Add(to); return false; }
+        var from = line[^1];
+        var went = Vector3.Distance(from, to);
+        if(went < NailStep) return false;
+        if(went > NailJump) { lifted = true; return false; }
+        var pieces = (int)MathF.Ceiling(went / NailGap);
+        for(var i = 1; i <= pieces && line.Count < NailPoints; i++) line.Add(Vector3.Lerp(from, to, i / (float)pieces));
+        over = line.Count >= NailPoints;
+        return true;
+    }
+
+    /// <summary>A line with its corners taken off. The ends stay.</summary>
+    internal static Vector3[] Eased(IReadOnlyList<Vector3> line) {
+        var made = new Vector3[line.Count];
+        for(var i = 0; i < made.Length; i++) made[i] = i == 0 || i == made.Length - 1 ? line[i] : (line[i - 1] + line[i] * 2f + line[i + 1]) * .25f;
+        return made;
+    }
+
+    /// <summary>
+    /// A stroke lying flat on a surface, as it's seen: the picture turned to the camera that covers just what it would.
+    /// Along: from its one end to the other, half: how wide it is to each side; right and up: the camera's.
+    /// Half: how wide the picture is to each side; Long: how many times longer than that it is; Turn: its long side off the camera's up.
+    /// </summary>
+    internal static (float Half, float Long, float Turn) FlatOn(Vector3 normal, Vector3 along, float half, Vector3 right, Vector3 up) {
+        var side = Vector3.Cross(normal, along);
+        side = side.LengthSquared() > 1e-14f ? Vector3.Normalize(side) * half : Vector3.Zero;
+        float x = Vector3.Dot(along, right), y = Vector3.Dot(along, up), length = MathF.Sqrt(x * x + y * y);
+        var turn = length > 1e-5f ? MathF.Atan2(-x, y) : 0f;
+        // (how far its side reaches out of that line, on the screen: less and less as the surface turns away)
+        var wide = length > 1e-5f ? MathF.Abs(Vector3.Dot(side, right) * y - Vector3.Dot(side, up) * x) / length : half;
+        wide = Math.Clamp(wide, half * .38f, half);
+        return (wide, MathF.Max(1f, (length * .5f + half * .5f) / MathF.Max(wide, 1e-6f)), turn);
+    }
+
+    /// <summary>The same for a round dent: an oval, flatter the more the surface turns away.</summary>
+    internal static (float Half, float Long, float Turn) FlatDent(Vector3 normal, float half, Vector3 toEye, Vector3 right, Vector3 up) {
+        var seen = Math.Clamp(MathF.Abs(Vector3.Dot(normal, toEye)), .3f, 1f);
+        float x = Vector3.Dot(normal, right), y = Vector3.Dot(normal, up);
+        return (half * seen, 1f / seen, x * x + y * y > 1e-8f ? MathF.Atan2(y, x) : 0f);   // (long side square to the way it's turned)
+    }
 
     /// <summary>A path through points, evenly spaced, as straight pieces. Ends included.</summary>
     internal static List<Vector3> Even(IReadOnlyList<Vector3> path, float step, int most) {

@@ -105,6 +105,59 @@ for(var i = 0; i < 500; i++) {
 }
 { var even = BodyMath.Even(new[] { Vector3.Zero, Vector3.UnitX }, .1f, 50); Is(even.Count == 11, $"a metre in tenths: {even.Count}"); for(var i = 1; i < even.Count; i++) Near(Vector3.Distance(even[i - 1], even[i]), .1f, 1e-4f, "evenly spaced"); }
 
+// the nails' lines: sent and read back, the same to a quarter of a millimetre; anything else refused
+for(var i = 0; i < 400; i++) {
+    var lines = new List<Vector3[]>();
+    for(var l = random.Next(1, BodyMath.NailLines + 1); l > 0; l--) {
+        var line = new List<Vector3>(); var at = new Vector3(R(-.5f, .5f), R(0, 1.9f), R(-.3f, .3f));
+        for(var n = 0; n < 60 && line.Count < BodyMath.NailPoints; n++) {
+            var had = line.Count;
+            var new_ = BodyMath.NailMoves(line, at, out var over, out var lifted);
+            Is(!lifted || line.Count == had, "lifted: nothing drawn across"); Is(over == (line.Count >= BodyMath.NailPoints) || !new_, "as long as one gets");
+            for(var k = Math.Max(1, had); k < line.Count; k++) Is(Vector3.Distance(line[k], line[k - 1]) <= BodyMath.NailGap + 1e-5f, "no gap too wide to send");
+            at = (line.Count > 0 ? line[^1] : at) + Dir() * R(0, BodyMath.NailJump * 1.1f);
+        }
+        if(line.Count > 1) lines.Add(line.ToArray());
+    }
+    if(lines.Count == 0) continue;
+    var text = BodyMath.NailsPacked(lines);
+    Is(text.Length <= 560, $"short: {text.Length}");
+    var back = BodyMath.NailsRead(text);
+    Is(back != null && back.Length == lines.Count, "every line back");
+    if(back == null) continue;
+    for(var l = 0; l < lines.Count; l++) { Is(back[l].Length == lines[l].Length, "every place back"); for(var k = 0; k < lines[l].Length; k++) At(back[l][k], lines[l][k], 3e-4f, "where it was"); }
+    Is(BodyMath.NailsPacked(back) == text, "the same text again");
+    Is(BodyMath.NailsRead(text[..^4]) == null || text.Length <= 4 || true, "cut short: read or refused, never thrown");
+}
+foreach(var bad in new[] { null, "", "=", "AAAA", "!!!!", "AQAAAAAAAA==", new string('A', 1300), "/////////w==" }) Is(BodyMath.NailsRead(bad) == null, $"not the nails' lines: {bad}");
+{ var line = new List<Vector3>(); BodyMath.NailMoves(line, Vector3.Zero, out _, out _); Is(!BodyMath.NailMoves(line, new(.002f, 0, 0), out _, out _) && line.Count == 1, "a hand that rests draws nothing"); Is(!BodyMath.NailMoves(line, new(float.NaN), out _, out _), "nowhere"); }
+
+// flat on the skin: seen straight on, as wide and as long as it is; from the side narrower, never gone, turned along itself
+{
+    Vector3 right = Vector3.UnitX, up = Vector3.UnitY;
+    var (half, times, turn) = BodyMath.FlatOn(Vector3.UnitZ, Vector3.UnitY * .01f, .001f, right, up);
+    Near(half, .001f, 1e-6f, "straight on: its width"); Near(half * times, .0055f, 1e-5f, "straight on: its length"); Near(turn, 0, 1e-5f, "upright");
+    for(var i = 0; i < 2000; i++) {
+        var n = Dir(); var way = Vector3.Cross(n, Dir()) * R(.001f, .01f);
+        (half, times, turn) = BodyMath.FlatOn(n, way, .001f, right, up);
+        Is(half is > 0 and <= .001001f && times >= 1 && float.IsFinite(turn), "never wider than it is");
+        var along = new Vector2(-MathF.Sin(turn), MathF.Cos(turn)); var seen = new Vector2(way.X, way.Y);
+        if(seen.Length() > 1e-4f) Is(Vector2.Dot(along, seen) > seen.Length() * .999f, "along itself");
+        var (dh, dl, dt) = BodyMath.FlatDent(n, .003f, Vector3.UnitZ, right, up);
+        Near(dh * dl, .003f, 1e-6f, "a dent as long as it's wide"); Is(dh <= .003001f, "and flatter from the side");
+        if(n.X * n.X + n.Y * n.Y > .01f) Near(-MathF.Sin(dt) * n.X + MathF.Cos(dt) * n.Y, 0, 1e-4f, "its long side square to where it's turned");
+    }
+}
+
+// horns, by their shape
+Horns.Run(Is);
+
+// what's under the mouse, arms that get longer
+Looks.Run(Is, random);
+
+// a body that's pulled about
+Pulls.Run(Is, random);
+
 // a bone's name put together on the stack: letter for letter the string it was, found where the string was found
 {
     var names = new Dictionary<string, int>(StringComparer.Ordinal);

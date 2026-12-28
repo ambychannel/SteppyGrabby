@@ -93,6 +93,7 @@ unsafe sealed partial class Tests(Assembly plugin, string? csv) {
             skeleton->ParentIndices.Data[i] = (short)parent;
             // (every bone's own axes any way at all, as the game's are: nothing may count on them)
             restTurn[i] = i < 2 ? Quaternion.Identity : Quaternion.Normalize(new Quaternion(random.NextSingle() - .5f, random.NextSingle() - .5f, random.NextSingle() - .5f, random.NextSingle() - .5f));
+            if(ArmTurn(i) is { } own) restTurn[i] = own;   // (Held.cs)
             var back = parent < 0 ? Quaternion.Identity : Quaternion.Inverse(restTurn[parent]);
             skeleton->ReferencePose.Data[i] = Bone(Vector3.Transform(Bones[i].At - (parent < 0 ? Vector3.Zero : Bones[parent].At), back), Quaternion.Normalize(back * restTurn[i]));
         }
@@ -194,6 +195,7 @@ unsafe sealed partial class Tests(Assembly plugin, string? csv) {
         var (ours, oursTimes) = (print, prints);
         Theirs();
         (var theirs, var theirsTimes, print, prints) = (print, prints, ours, oursTimes);
+        Held();
         foreach(var (name, over) in new[] { ("standing", 0f), ("bend 45", 45f), ("bend 80", 80f), ("bend 110", 110f) }) { Stand(0, 0); if(over > 0) Bend(over); Keep(name); }
         if(csv != null) File.WriteAllLines(csv, lines);
         foreach(var (what, (times, worst)) in said) Console.WriteLine($"FAILED  {what}: {times} times, worst {worst:0.####}");

@@ -13,7 +13,8 @@ namespace GrabbySlappy;
 
 // Biting: a kiss with the teeth. The same lean, the same reach, asked for apart from kisses - the mouth opens on the way in and shuts as it lands.
 // Nails: a hand resting on skin, slid along it, its fingertips dug in. Both leave marks: dents or lines that go with the skin and fade.
-// The marks are drawn as the props' smoke is (RpSmoke.cs), small dabs just off the skin - nothing of anyone's textures or models is touched.
+// Every nail leaves its own line, from where that fingertip really is - and only on bare skin: what's worn over it takes none.
+// The marks are drawn as the props' smoke is (RpSmoke.cs), small dabs lying flat on the skin - nothing of anyone's textures or models is touched.
 //   - On a pair: only one who has the fork and hasn't turned marks off. On you: only from pairs whose touch you take, and not with "Marks on me" off.
 public sealed partial class Plugin {
     // ---------------------------------------------------------------- the marks
@@ -24,7 +25,9 @@ public sealed partial class Plugin {
         public string Ident = string.Empty, From = string.Empty;     // (whose skin; who left it - empty: you)
         public int Seq;
         public bool Scratch;
-        public volatile int[] Path = Array.Empty<int>();                      // (skin points: a bite's one, a scratch's from one end to the other)
+        public volatile int[] Path = Array.Empty<int>();                      // (skin points: a bite's one; an older version's scratch, from one end to the other)
+        public volatile Vector3[][]? Nails;                          // (a scratch: each nail's line, places on the skin at rest)
+        public string? Packed;                                       // (...as they're sent - null: not put together yet)
         public float Turn;                                           // (a bite: how the mouth was turned, degrees)
         public double At;
         public int Read = -1;                                        // (which reading of the skin Lines were made for)
@@ -33,11 +36,11 @@ public sealed partial class Plugin {
 
     private volatile SkinMark[] forkMarks = Array.Empty<SkinMark>();
     private int forkMarkSeq = Environment.TickCount & 0xFFFFFF;      // (never the same as before the plugin was last loaded)
-    private const int ForkMarksMost = 40, ForkPathMost = 9, ForkDabsMost = 640;
+    private const int ForkMarksMost = 40, ForkPathMost = 9, ForkDabsMost = 1000;
     private const float ForkMarksWithin = 14f;
 
-    private SkinMark ForkMark(nint who, bool scratch, int[] path, float turn, string from, int seq) {
-        var mark = new SkinMark { Who = who, Ident = IdentOf(who), From = from, Seq = seq, Scratch = scratch, Path = path, Turn = turn, At = clock.Elapsed.TotalSeconds };
+    private SkinMark ForkMark(nint who, bool scratch, int[] path, float turn, string from, int seq, Vector3[][]? nails = null) {
+        var mark = new SkinMark { Who = who, Ident = IdentOf(who), From = from, Seq = seq, Scratch = scratch, Path = path, Nails = nails, Turn = turn, At = clock.Elapsed.TotalSeconds };
         var all = new List<SkinMark>(forkMarks) { mark };
         if(all.Count > ForkMarksMost) all.RemoveRange(0, all.Count - ForkMarksMost);
         forkMarks = all.ToArray();
@@ -64,9 +67,48 @@ public sealed partial class Plugin {
             text.Append(']');
         }
         if(sent > 0) text.Append(']');
+        // (the nails' lines: a name of their own - 1.0 knows a scratch only as the palm's way. The newest, as many as there's room for)
+        int lines = 0, letters = 0;
+        for(var i = forkMarks.Length - 1; i >= 0 && lines < ForkMarksSent; i--) {
+            var m = forkMarks[i];
+            if(m.From.Length > 0 || m.Ident.Length == 0 || m.Nails is not { } nails || now - m.At > ForkMarkSentFor) continue;
+            var packed = m.Packed ??= BodyMath.NailsPacked(nails);
+            if(packed.Length == 0 || (letters += packed.Length) > ForkNailsSentMost) break;
+            text.Append(lines++ == 0 ? ",\"n\":[" : ",").Append('[').Append(m.Seq).Append(",\"").Append(m.Ident).Append("\",\"").Append(packed).Append("\"]");
+        }
+        if(lines > 0) text.Append(']');
+    }
+
+    /// <summary>A mark a pair says they made: whose skin it's on, if it may be shown there.</summary>
+    private bool TakesForkMark(RemotePlayer remote, string ident, int seq, bool teeth, out nint whom) {
+        whom = 0;
+        if(remote.MarksGone.Contains(seq)) return false;
+        var me = Objects.LocalPlayer?.Address ?? 0;
+        whom = ident == MyIdent() ? me : byIdent.TryGetValue(ident, out var found) ? found : 0;
+        if(!ForkTheirsMay(remote, whom)) return false;
+        if(whom == me && teeth && !BiteAccepted(remote.Uid)) return false;   // (teeth on you: only once you've said yes to them)
+        if(whom == me ? !Fork.MarksOnMe : whom != remote.Owner && RemoteFor(whom) is not { Extras: { Heard: true, MarksOff: false } }) return false;
+        if(remote.MarksGone.Count > 200) remote.MarksGone.Clear();
+        remote.MarksGone.Add(seq);   // (had once: wiped off or faded, it doesn't come back while they still send it)
+        return true;
     }
 
     private void ReceiveForkMarks(RemotePlayer remote, JsonElement x) {
+        if(x.TryGetProperty("n", out var nails) && nails.ValueKind == JsonValueKind.Array) {
+            var had = 0;
+            foreach(var one in nails.EnumerateArray()) {
+                if(++had > ForkMarksSent) break;
+                if(one.ValueKind != JsonValueKind.Array || one.GetArrayLength() != 3 || !one[0].NumInt32(out var seq) || one[1].ValueKind != JsonValueKind.String || one[2].ValueKind != JsonValueKind.String) continue;
+                var packed = one[2].GetString();
+                // (still being made: the same one, longer now)
+                if(Array.Find(forkMarks, m => m.From == remote.Uid && m.Seq == seq) is { } known) {
+                    if(known.Packed != packed && known.Nails != null && BodyMath.NailsRead(packed) is { } longer) (known.Nails, known.Packed, known.Read) = (longer, packed, -1);
+                    continue;
+                }
+                if(BodyMath.NailsRead(packed) is { } lines && TakesForkMark(remote, one[1].GetString() ?? string.Empty, seq, false, out var on))
+                    ForkMark(on, true, Array.Empty<int>(), 0f, remote.Uid, seq, lines).Packed = packed;
+            }
+        }
         if(!x.TryGetProperty("m", out var list) || list.ValueKind != JsonValueKind.Array) return;
         var read = 0;
         foreach(var one in list.EnumerateArray()) {
@@ -83,15 +125,7 @@ public sealed partial class Plugin {
                 if(had.Path.Length < path.Length) { had.Path = path; had.Read = -1; }
                 continue;
             }
-            if(remote.MarksGone.Contains(seq)) continue;
-            var me = Objects.LocalPlayer?.Address ?? 0;
-            var whom = ident == MyIdent() ? me : byIdent.TryGetValue(ident, out var found) ? found : 0;
-            if(!ForkTheirsMay(remote, whom) || path.Length == 0) continue;
-            if(whom == me && kind != 1 && !BiteAccepted(remote.Uid)) continue;   // (teeth on you: only once you've said yes to them)
-            if(whom == me ? !Fork.MarksOnMe : whom != remote.Owner && RemoteFor(whom) is not { Extras: { Heard: true, MarksOff: false } }) continue;
-            if(remote.MarksGone.Count > 200) remote.MarksGone.Clear();
-            remote.MarksGone.Add(seq);   // (had once: wiped off or faded, it doesn't come back while they still send it)
-            ForkMark(whom, kind == 1, path, Math.Clamp(turn, -180, 180), remote.Uid, seq);
+            if(path.Length > 0 && TakesForkMark(remote, ident, seq, kind != 1, out var whom)) ForkMark(whom, kind == 1, path, Math.Clamp(turn, -180, 180), remote.Uid, seq);
         }
     }
 
@@ -136,26 +170,132 @@ public sealed partial class Plugin {
 
     // ---------------------------------------------------------------- a mark's shape, on the skin at rest
 
-    /// <summary>A place on the skin near a spot at rest: the nearest skin point's own surface there. Null: no skin that near.</summary>
-    private static MarkPoint? MarkOn(SkinCloud cloud, Vector3 spot, Vector3 facing, float size) {
-        SkinVertex? nearest = null;
-        var best = .03f * .03f;
+    /// <summary>Skin itself, that marks may go on: the body's or the face's own - nothing worn, no hair, no horn. (A body with no skin
+    /// that says so - a creature's: all of it.)</summary>
+    private static bool ForkMarkable(SkinCloud cloud, SkinVertex v) {
+        if(v.Marks != 0) return v.Marks > 0;   // (asked for hundreds of points a line: told once)
+        var takes = v.Horn == 0 && v.Area != TouchArea.Hair && ForkSkinOk(cloud, v) && (v.OwnSkin || !(cloud.HasOwnSkin ??= cloud.Vertices.Exists(o => o.OwnSkin)));
+        v.Marks = (sbyte)(takes ? 1 : -1);
+        return takes;
+    }
+
+    /// <summary>(Reading someone's skin) where one worn mesh is, all of its surface: a garment's own points can be centimetres apart.</summary>
+    private static void CoversIn(SkinCloud cloud, string slot, MdlReader.MeshData mesh, Func<string, RaceDeformer.Affine>? reshape) {
+        if(mesh.Hidden || mesh.Triangles is not { Count: >= 3 } triangles || slot is "hir" or "til" or "zer" or "fac") return;
+        if(IsSkinMaterial(mesh.Material) || IsHairMaterial(mesh.Material) || IsNailMaterial(mesh.Material) || IsEyesOrMouth(mesh.Material)) return;
+        const float cube = .01f, fine = .007f;
+        var cover = cloud.Cover ??= new HashSet<long>();
+        var at = new Vector3[mesh.Vertices.Count];
+        for(var i = 0; i < at.Length; i++) {
+            var (p, _, slots, weights) = mesh.Vertices[i];
+            if(reshape == null) { at[i] = p; continue; }
+            var all = 0f;
+            for(var k = 0; k < slots.Length && k < weights.Length; k++) {
+                if(weights[k] <= 0 || slots[k] >= mesh.Bones.Length) continue;
+                at[i] += reshape(mesh.Bones[slots[k]]).Apply(p) * weights[k];
+                all += weights[k];
+            }
+            at[i] = all > .01f ? at[i] / all : p;
+        }
+        for(var t = 0; t + 2 < triangles.Count; t += 3) {
+            if((uint)triangles[t] >= at.Length || (uint)triangles[t + 1] >= at.Length || (uint)triangles[t + 2] >= at.Length) continue;
+            Vector3 a = at[triangles[t]], b = at[triangles[t + 1]], c = at[triangles[t + 2]];
+            var longest = MathF.Sqrt(MathF.Max(Vector3.DistanceSquared(a, b), MathF.Max(Vector3.DistanceSquared(b, c), Vector3.DistanceSquared(c, a))));
+            if(!(longest < 1.5f)) continue;   // (nothing's that big: a broken point)
+            var pieces = Math.Max(1, (int)MathF.Ceiling(longest / fine));
+            for(var i = 0; i <= pieces; i++) for(var j = 0; j <= pieces - i; j++) cover.Add(CubeKey(a + (b - a) * (i / (float)pieces) + (c - a) * (j / (float)pieces), cube));
+        }
+    }
+
+    /// <summary>Something's worn over a place on the skin at rest: right on it, or up to two centimetres off it.</summary>
+    private static bool ForkCovered(SkinCloud cloud, Vector3 rest, Vector3 normal) {
+        if(cloud.Cover is not { } cover) return KeptWornAlong(cloud, rest, normal) != null;   // (read without its triangles: by its points)
+        if(cover.Count == 0) return false;
+        var side = BodyMath.Unit(Vector3.Cross(normal, MathF.Abs(normal.Y) < .9f ? Vector3.UnitY : Vector3.UnitX), Vector3.UnitX) * .004f;
+        var other = Vector3.Cross(normal, side);
+        for(var off = -.002f; off <= .021f; off += .0055f) {
+            var at = rest + normal * off;
+            if(cover.Contains(CubeKey(at, .01f)) || cover.Contains(CubeKey(at + side, .01f)) || cover.Contains(CubeKey(at - side, .01f)) || cover.Contains(CubeKey(at + other, .01f)) || cover.Contains(CubeKey(at - other, .01f))) return true;
+        }
+        return false;
+    }
+
+    /// <summary>A place on bare skin near a spot at rest: on the surface between the skin points round it, going with all of their bones.
+    /// Null: no skin that near, or something's worn over it.</summary>
+    private static MarkPoint? MarkOn(SkinCloud cloud, Vector3 spot, Vector3 facing, float size, float within = .025f) {
+        Span<(int At, float Far)> near = stackalloc (int, float)[4];
+        var n = 0;
         foreach(var i in RestNear(cloud, spot)) {
             var v = cloud.Vertices[i];
             var far = Vector3.DistanceSquared(v.Rest, spot);
-            if(far >= best || Vector3.Dot(v.RestNormal, facing) < .15f || !ForkSkinOk(cloud, v)) continue;
+            if(far >= within * within || n == 4 && far >= near[3].Far || Vector3.Dot(v.RestNormal, facing) < .15f || !ForkMarkable(cloud, v)) continue;
+            var place = n < 4 ? n++ : 3;
+            for(; place > 0 && near[place - 1].Far > far; place--) near[place] = near[place - 1];
+            near[place] = (i, far);
+        }
+        if(n == 0) return null;
+        // (each point's own surface there, the nearer the more: a line across them neither steps nor cuts through)
+        Vector3 at = default, normal = default;
+        var all = 0f;
+        var bones = new List<int>(8);
+        var weights = new List<float>(8);
+        for(var k = 0; k < n; k++) {
+            var v = cloud.Vertices[near[k].At];
+            var out_ = BodyMath.Unit(v.RestNormal, facing);
+            var by = MathF.Pow(1.05f - MathF.Sqrt(near[k].Far) / within, 2f) + .001f;
+            at += (spot - out_ * Vector3.Dot(spot - v.Rest, out_)) * by;
+            normal += out_ * by;
+            all += by;
+            for(var b = 0; b < v.Bones.Length && b < v.Weights.Length; b++) {
+                var known = bones.IndexOf(v.Bones[b]);
+                if(known < 0) { bones.Add(v.Bones[b]); weights.Add(v.Weights[b] * by); } else weights[known] += v.Weights[b] * by;
+            }
+        }
+        at /= all;
+        normal = BodyMath.Unit(normal, facing);
+        for(var b = bones.Count - 1; b >= 0; b--) if(weights[b] < .02f * all) { bones.RemoveAt(b); weights.RemoveAt(b); }
+        var total = 0f;
+        foreach(var w in weights) total += w;
+        if(!(total > .001f) || ForkCovered(cloud, at, normal)) return null;
+        return new(new OwnPoint(at, normal, bones.ToArray(), weights.ConvertAll(w => w / total).ToArray(), cloud), size);
+    }
+
+    /// <summary>The nails' lines, laid on the skin: in pieces where it's covered.</summary>
+    private static MarkPoint[][] NailShape(Vector3[][] nails, SkinCloud cloud) {
+        var lines = new List<MarkPoint[]>(nails.Length);
+        var line = new List<MarkPoint>();
+        foreach(var nail in nails) {
+            var spine = BodyMath.Even(BodyMath.Eased(nail), .005f, 40);
+            if(spine.Count < 2) continue;
+            // (which side of the skin: the nearest point's, then on from there - round an arm, never through it)
+            if((ForkNearest(cloud, spine[0]) ?? ForkNearest(cloud, spine[^1])) is not { } start) continue;
+            var facing = start.RestNormal;
+            line.Clear();
+            for(var i = 0; i < spine.Count; i++) {
+                if(MarkOn(cloud, spine[i], facing, .0014f * BodyMath.ScratchThick(i / (spine.Count - 1f))) is { } dab) { line.Add(dab); facing = dab.Own.RestNormal; continue; }
+                if(line.Count > 1) lines.Add(line.ToArray());
+                line.Clear();
+            }
+            if(line.Count > 1) lines.Add(line.ToArray());
+        }
+        return lines.ToArray();
+    }
+
+    /// <summary>The nearest skin point marks may go on, by the skin at rest.</summary>
+    private static SkinVertex? ForkNearest(SkinCloud cloud, Vector3 rest) {
+        SkinVertex? nearest = null;
+        var best = .025f * .025f;
+        foreach(var i in RestNear(cloud, rest)) {
+            var v = cloud.Vertices[i];
+            var far = Vector3.DistanceSquared(v.Rest, rest);
+            if(far >= best || !ForkMarkable(cloud, v)) continue;
             (best, nearest) = (far, v);
         }
-        if(nearest == null) return null;
-        var normal = BodyMath.Unit(nearest.RestNormal, facing);
-        spot -= normal * Vector3.Dot(spot - nearest.Rest, normal);
-        var total = 0f;
-        foreach(var w in nearest.Weights) total += w;
-        if(!(total > .01f)) return null;
-        return new(new OwnPoint(spot, normal, (int[])nearest.Bones.Clone(), Array.ConvertAll(nearest.Weights, w => w / total), cloud), size);
+        return nearest;
     }
 
     private static MarkPoint[][] MarkShape(SkinMark mark, SkinCloud cloud) {
+        if(mark.Nails is { } nails) return NailShape(nails, cloud);
         var verts = cloud.Vertices;
         var path = Array.FindAll(mark.Path, i => (uint)i < verts.Count);
         if(path.Length == 0) return Array.Empty<MarkPoint[]>();
@@ -170,7 +310,7 @@ public sealed partial class Plugin {
                 if(MarkOn(cloud, v.Rest + Vector3.Transform(across * at.X + up * at.Y, turn), normal, size) is { } dent) dents.Add(dent);
             return new[] { dents.ToArray() };
         }
-        // (four nails beside each other, across the way the hand went; the middle ones the longer)
+        // (an older version's: four nails beside each other, across the way the hand went; the middle ones the longer)
         var spine = BodyMath.Even(Array.ConvertAll(path, i => verts[i].Rest), .010f, 22);
         if(spine.Count < 2) return Array.Empty<MarkPoint[]>();
         var facing = BodyMath.Unit(verts[path[path.Length / 2]].RestNormal, Vector3.UnitZ);
@@ -199,6 +339,7 @@ public sealed partial class Plugin {
     private readonly HashSet<nint> forkSkinsRead = new();
 
     private unsafe void ApplyForkMarks() {
+        ForkNailsNow();
         var had = forkDabCount;
         forkDabCount = 0;
         var n = 0;
@@ -217,11 +358,14 @@ public sealed partial class Plugin {
                 var pose = Pose(m.Who, out _);
                 if(pose == null || pose->ModelInSync == 0 || !Root(m.Who, out var at, out var turn, out var scale)) continue;
                 var strength = Fork.MarkStrength * BodyMath.MarkLeft((float)((now - m.At) / (Fork.MarkMinutes * 60)));
+                // (some way off: every other piece - they're as small as a pixel there)
+                var step = m.Scratch && Vector3.DistanceSquared(at, camera) > 4.5f * 4.5f ? 2 : 1;
                 if(strength > .02f) foreach(var line in m.Lines) MarkLine(BodyFor(m.Who), pose, cloud, line, m.Scratch, at, turn, scale);
 
                 void MarkLine(Body body, hkaPose* posed, SkinCloud skin, MarkPoint[] line, bool joined, Vector3 rootAt, Quaternion rootTurn, Vector3 rootScale) {
                     var before = (At: Vector3.Zero, Size: 0f, There: false);
-                    foreach(var dab in line) {
+                    for(var d = 0; d < line.Length; d += step) {
+                        var dab = line[d];
                         if(n >= ForkDabsMost) return;
                         if(!OwnPointNow(body, posed, skin, dab.Own, out var model, out var facing)) { before.There = false; continue; }
                         var out_ = BodyMath.Unit(Vector3.Transform(facing, rootTurn), Vector3.UnitY);
@@ -232,15 +376,12 @@ public sealed partial class Plugin {
                         here += out_ * (.0018f * rootScale.Y);
                         var size = dab.Size * rootScale.Y;
                         if(seen > .02f && (!joined || before.There)) {
-                            var puff = new SmokePuff { At = here, Size = size, Thick = strength * seen * .62f, Own = colour, Stretch = 1, Light = .92f, Hot = 5 };
+                            var puff = new SmokePuff { At = here, Thick = strength * seen * .62f, Own = colour, Light = .92f, Hot = 5 };
+                            // (flat on the skin, as it's seen from here: EffectVS turns its picture to the camera, its long side its own up)
                             if(joined) {
-                                var way = here - before.At;
-                                float x = Vector3.Dot(way, right), y = Vector3.Dot(way, up), length = MathF.Sqrt(x * x + y * y);
                                 puff.At = (here + before.At) * .5f;
-                                puff.Size = (size + before.Size) * .5f;
-                                puff.Turn = length > 1e-5f ? MathF.Atan2(-x, y) : 0f;   // (EffectVS: its long side is its own up, turned so)
-                                puff.Stretch = MathF.Max(1f, (length * .5f + puff.Size * .8f) / MathF.Max(puff.Size, 1e-5f));
-                            }
+                                (puff.Size, puff.Stretch, puff.Turn) = BodyMath.FlatOn(out_, here - before.At, (size + before.Size) * .5f, right, up);
+                            } else (puff.Size, puff.Stretch, puff.Turn) = BodyMath.FlatDent(out_, size, toEye, right, up);
                             forkDabs[n++] = puff;
                         }
                         before = (here, size, true);
@@ -293,37 +434,151 @@ public sealed partial class Plugin {
 
     // ---------------------------------------------------------------- nails
 
-    private readonly List<int>[] scratchPath = { new(), new() };
-    private readonly SkinMark?[] scratchMark = new SkinMark?[2];
-    private readonly (nint Who, int Read)[] scratchOn = new (nint, int)[2];
+    /// <summary>Where a hand's four fingertips are on bare skin this frame, at rest (NaN: that one isn't).</summary>
+    private readonly record struct NailsAt(int Side, nint Who, int Read, Vector3 First, Vector3 Second, Vector3 Third, Vector3 Fourth) {
+        public Vector3 this[int finger] => finger switch { 0 => First, 1 => Second, 2 => Third, _ => Fourth };
+    }
 
-    /// <summary>(UI, every frame) your hand put down with Scratch on: its nails, and the way it goes over the skin.</summary>
+    private sealed class NailTrack {
+        public nint Who;
+        public int Read;
+        public SkinMark? Mark;
+        public readonly List<List<Vector3>> Lines = new();                    // (this mark's)
+        public readonly List<Vector3>?[] Open = new List<Vector3>?[4];        // (each finger's, still going: one of Lines)
+        public void Over() { Mark = null; Lines.Clear(); Array.Clear(Open); }
+        /// <summary>As long as one mark gets: the next goes on from where the fingers are.</summary>
+        public void Next() {
+            Mark = null;
+            Lines.Clear();
+            for(var f = 0; f < 4; f++) if(Open[f] is { Count: > 0 } was) Lines.Add(Open[f] = new List<Vector3> { was[^1] });
+        }
+    }
+
+    private readonly NailTrack[] nailTracks = { new(), new() };
+    private readonly System.Collections.Concurrent.ConcurrentQueue<NailsAt> nailsNow = new();
+    private readonly int[][] nailWas = { new[] { -1, -1, -1, -1 }, new[] { -1, -1, -1, -1 } };   // (the skin point each fingertip was at: looked round first)
+    private readonly int[] nailWasRead = new int[2];
+    private const float NailOff = .016f, NailIn = .024f;                       // (m: this far off the skin a fingertip still scratches it, this far in too)
+    private static readonly (string Middle, string Knuckle, string Last)[][] ForkNail = Array.ConvertAll(new[] { "l", "r" }, side => Array.ConvertAll(new[] { "hito", "naka", "kusu", "ko" },
+        f => ($"j_{f}_b_{side}", $"j_{f}_a_{side}", $"iv_{f}_c_{side}")));
+
+    /// <summary>A fingertip as posed (its owner's model space): on past the last joint, or past the middle one where there's no bone for it - as FingerTip.</summary>
+    private static unsafe bool NailTip(Body body, hkaPose* pose, int side, int finger, out Vector3 tip) {
+        tip = default;
+        var (middleBone, knuckleBone, lastBone) = ForkNail[side][finger];
+        if(!Read(pose, BoneIndex(body, pose, knuckleBone), out var knuckle, out var knuckleTurn) || !Read(pose, BoneIndex(body, pose, middleBone), out var middle, out var middleTurn)) return false;
+        if(Read(pose, BoneIndex(body, pose, lastBone), out var last, out var lastTurn)) tip = last + TipWay(middle, middleTurn, last, lastTurn) * .8f;
+        else tip = middle + TipWay(knuckle, knuckleTurn, middle, middleTurn) * 1.1f;
+        return float.IsFinite(tip.X + tip.Y + tip.Z);
+    }
+
+    /// <summary>(The bone update, everything as it ends up this frame) your nails: which places of the skin their tips are on.</summary>
+    private unsafe void ForkNailsNow() {
+        if(forkMine.Claws == 0 || SelfActor() is not { } me) return;
+        var pose = Pose(me.Address, out _);
+        if(pose == null || pose->ModelInSync == 0 || !Root(me.Address, out var myAt, out var myTurn, out var myScale)) return;
+        var body = HandBody(me.Address);
+        Span<Vector3> on = stackalloc Vector3[4];
+        for(var side = 0; side < 2; side++) {
+            if((forkMine.Claws >> side & 1) == 0 || hands[side] is not { Releasing: false, Away: false, Claw: true, Weight: >= .9f } hold || !ObjectAlive(hold.Actor) ||
+               !skins.TryGetValue(hold.Actor, out var cloud) || !cloud.Done || hold.ClickedCloud != cloud || (uint)hold.ClickedVertex >= cloud.Vertices.Count) continue;
+            var theirs = Pose(hold.Actor, out _);
+            if(theirs == null || theirs->ModelInSync == 0 || !Root(hold.Actor, out var at, out var turn, out var scale)) continue;
+            ForkSkinAgain(hold.Actor);
+            var skin = BodyFor(hold.Actor);
+            var was = nailWas[side];
+            if(nailWasRead[side] != cloud.Read) { Array.Fill(was, -1); nailWasRead[side] = cloud.Read; }
+            for(var f = 0; f < 4; f++) {
+                on[f] = new(float.NaN);
+                if(!NailTip(body, pose, side, f, out var tip)) continue;
+                var there = Vector3.Transform(myAt + Vector3.Transform(tip * myScale, myTurn) - at, Quaternion.Inverse(turn)) / scale;
+                if(NailOn(skin, theirs, cloud, there, was[f] >= 0 ? was[f] : hold.ClickedVertex, 1f / MathF.Max(scale.Y, .01f), hold.Actor == me.Address ? side : -1, out var rest, out was[f])) on[f] = rest;
+            }
+            if(nailsNow.Count < 16) nailsNow.Enqueue(new(side, hold.Actor, cloud.Read, on[0], on[1], on[2], on[3]));
+        }
+    }
+
+    /// <summary>The place on bare skin right under a point (their model space): at rest. From: a skin point somewhere near. Now: the nearest one.
+    /// Not: the arm whose nails they are, on your own body (-1: somebody else's).</summary>
+    private unsafe bool NailOn(Body body, hkaPose* pose, SkinCloud cloud, Vector3 tip, int from, float unit, int not, out Vector3 rest, out int now) {
+        rest = default;
+        now = -1;
+        var near = from;
+        // (from the skin it was on, its place at rest is about there; the skin round that is looked at where it is now, and once more from the nearest)
+        for(var look = 0; look < 3; look++) {
+            if(!RestFrom(body, pose, cloud, cloud.Vertices[near], tip, out var about)) return false;
+            var best = float.MaxValue;
+            var found = -1;
+            foreach(var i in RestNear(cloud, about)) {
+                var v = cloud.Vertices[i];
+                if(not >= 0 && ArmOrHandSide(v.PartBone) == not || !SkinPointNow(body, pose, cloud, v, out var at, out _)) continue;
+                var far = Vector3.DistanceSquared(at, tip);
+                if(far < best) (best, found) = (far, i);
+            }
+            if(found < 0) return false;
+            if(found == near && look > 0) break;
+            near = found;
+        }
+        var nearest = cloud.Vertices[near];
+        if(!SkinPointNow(body, pose, cloud, nearest, out var spot, out var normal)) return false;
+        now = near;   // (looked round again next frame, on skin or not)
+        var off = Vector3.Dot(tip - spot, normal);
+        if(off > NailOff * unit || off < -NailIn * unit || Vector3.DistanceSquared(tip, spot) > .032f * .032f * unit * unit || !ForkMarkable(cloud, nearest)) return false;
+        if(!RestFrom(body, pose, cloud, nearest, tip - normal * off, out rest) || Vector3.DistanceSquared(rest, nearest.Rest) > .035f * .035f) return false;
+        return !ForkCovered(cloud, rest, BodyMath.Unit(nearest.RestNormal, Vector3.UnitY));
+    }
+
+    /// <summary>Where a place on someone (model space, as posed) is at rest, going with a skin point's bones.</summary>
+    private unsafe bool RestFrom(Body body, hkaPose* pose, SkinCloud cloud, SkinVertex v, Vector3 now, out Vector3 rest) {
+        rest = default;
+        var sum = default(Matrix4x4);
+        var total = 0f;
+        for(var k = 0; k < v.Bones.Length && k < v.Weights.Length; k++) {
+            if(!SkinBoneNow(body, pose, cloud, v.Bones[k], out var m)) continue;
+            sum += m * v.Weights[k];
+            total += v.Weights[k];
+        }
+        if(total < .01f || !Matrix4x4.Invert(sum * (1f / total), out var back)) return false;
+        rest = Vector3.Transform(now, back);
+        return float.IsFinite(rest.X + rest.Y + rest.Z);
+    }
+
+    /// <summary>(UI, every frame) your hand put down with Scratch on: its nails out - and the lines they've drawn since.</summary>
     private void UpdateForkScratch() {
         var claws = 0;
         for(var side = 0; side < 2; side++) {
             var hold = hands[side];
             var resting = hold is { Releasing: false, Away: false, Slap: false, Leash: false } && ZoneDef.All[hold.Zone].Kind == ZoneKind.Skin;
-            if(!resting) { scratchPath[side].Clear(); scratchMark[side] = null; continue; }
+            if(!resting) { nailTracks[side].Over(); continue; }
             if(ForkScratching && press?.Touch == hold) hold!.Claw = true;
             if(!hold!.Claw) continue;
             claws |= 1 << side;
-            var vertex = hold.ClickedVertex;
-            if(hold.Weight < .9f || hold.ClickedCloud is not { Done: true } cloud || (uint)vertex >= cloud.Vertices.Count || !ForkSkinOk(cloud, cloud.Vertices[vertex])) continue;
-            var path = scratchPath[side];
-            if(scratchOn[side] != (hold.Actor, cloud.Read)) { path.Clear(); scratchMark[side] = null; scratchOn[side] = (hold.Actor, cloud.Read); }
-            if(path.Count > 0) {
-                var went = Vector3.Distance(cloud.Vertices[path[^1]].Rest, cloud.Vertices[vertex].Rest);
-                if(went < .014f) continue;
-                if(went > .16f) { path.Clear(); scratchMark[side] = null; }   // (lifted off and put down somewhere else)
-            }
-            // (as long as one gets: the next goes on from its end)
-            if(path.Count >= ForkPathMost) { var last = path[^1]; path.Clear(); path.Add(last); scratchMark[side] = null; }
-            path.Add(vertex);
-            if(path.Count < 2 || !ForkMarksOn(hold.Actor)) continue;
-            if(scratchMark[side] is { } mark && Array.IndexOf(forkMarks, mark) >= 0) (mark.Path, mark.Read, mark.At) = (path.ToArray(), -1, clock.Elapsed.TotalSeconds);
-            else scratchMark[side] = ForkMark(hold.Actor, true, path.ToArray(), 0f, string.Empty, ++forkMarkSeq);
         }
+        while(nailsNow.TryDequeue(out var at)) if(hands[at.Side] is { Claw: true } hold && hold.Actor == at.Who) NailsDraw(nailTracks[at.Side], at);
         forkMine.Claws = claws;
+    }
+
+    private void NailsDraw(NailTrack track, in NailsAt now) {
+        if((track.Who, track.Read) != (now.Who, now.Read)) { track.Over(); (track.Who, track.Read) = (now.Who, now.Read); }
+        if(!ForkMarksOn(now.Who)) { track.Over(); return; }
+        bool drawn = false, full = false;
+        for(var f = 0; f < 4; f++) {
+            var to = now[f];
+            if(float.IsNaN(to.X)) { track.Open[f] = null; continue; }
+            var line = track.Open[f];
+            if(line == null) track.Lines.Add(track.Open[f] = line = new List<Vector3>(BodyMath.NailPoints));
+            drawn |= BodyMath.NailMoves(line, to, out var over, out var lifted);
+            if(lifted) track.Lines.Add(track.Open[f] = new List<Vector3>(BodyMath.NailPoints) { to });
+            full |= over;
+        }
+        // (a line only ever begun: gone with the finger that left it)
+        track.Lines.RemoveAll(l => l.Count < 2 && Array.IndexOf(track.Open, l) < 0);
+        if(drawn) {
+            var nails = track.Lines.FindAll(l => l.Count > 1).ConvertAll(l => l.ToArray()).ToArray();
+            if(track.Mark is { } mark && Array.IndexOf(forkMarks, mark) >= 0) (mark.Nails, mark.Packed, mark.Read, mark.At) = (nails, null, -1, clock.Elapsed.TotalSeconds);
+            else track.Mark = ForkMark(now.Who, true, Array.Empty<int>(), 0f, string.Empty, ++forkMarkSeq, nails);
+        }
+        if(full || track.Lines.Count > BodyMath.NailLines - 4) track.Next();   // (room left for four more, or a new mark)
     }
 
     // (by side. Its l and r written here: another file's table may not be there yet when this one's made)

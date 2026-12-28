@@ -1,8 +1,8 @@
 {
   "Author": "ambychannel (fork of Slappy & Grabby by CandyApple)",
   "Name": "Steppy & Grabby",
-  "Punchline": "A Slappy & Grabby fork: feet, bites, nails, bending, breathing and a full action bar (18+)",
-  "Description": "18+ only. An unofficial fork of Slappy & Grabby 0.1.1933 by CandyApple (GPL-3.0). Turn the original off first: the two can't run together.\n\nWhat it adds:\n- Feet: place them on floors, walls and people as you place your hands. Click to stomp.\n- Quick Bar: up to 60 buttons. Every keybind has one, and any chat command can be one.\n- Bend over at the hips, pick things up, breathe heavily - with sliders.\n- Bite and scratch: leaves marks that fade.\n\nOn other players these work with pairs only, under the same permissions as grabs. Pairs need this fork to see the new moves.\n\nSettings: /slappy   Sliders: /slappy moves",
+  "Punchline": "A Slappy & Grabby fork: feet, grabs that move people, bites, nails, bending and a full action bar (18+)",
+  "Description": "18+ only. An unofficial fork of Slappy & Grabby 0.1.1933 by CandyApple (GPL-3.0). Turn the original off first: the two can't run together.\n\nWhat it adds:\n- Feet: place them on floors, walls and people as you place your hands. Click to stomp.\n- Quick Bar: up to 60 buttons. Every keybind has one, and any chat command can be one.\n- Bend over at the hips, pick things up, breathe heavily - with sliders.\n- Bite and scratch: leaves marks that fade. Every nail leaves its own line, on bare skin only.\n- Horns: your hand closes round them.\n- Grab: take hold of a head, an arm or a leg and drag it - they come along by their joints, and step after you when you walk off.\n- Hands reach anywhere, land right on the spot you click, and can be turned and shifted with sliders.\n\nOn other players these work with pairs only, under the same permissions as grabs. Pairs need this fork to see the new moves.\n\nSettings: /slappy   Sliders: /slappy moves",
   "ApplicableVersion": "any",
   "RepoUrl": "https://github.com/ambychannel/SteppyGrabby",
   "IconUrl": "https://raw.githubusercontent.com/ambychannel/SteppyGrabby/main/images/icon.png",

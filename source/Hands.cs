@@ -53,6 +53,16 @@ public sealed partial class Plugin {
         public Vector3 PreviewWrapContact;
         public int ChainIndex = -1;         // penis: the chain the hand is on
         public bool Claw;                   // (its nails dug in: Fork/ForkMarks.cs)
+        public bool OnHorn;                 // (closed round a horn: Fork/ForkHorns.cs - GripPointWorld / ShaftDirWorld are where it holds it)
+        public HornShape.Horn? HornOf;
+        public float HornAlong, HornRound;  // (...how far along it, at rest; how thick it is there, world)
+        public Vector3 HandLag, LastPalm;   // (from flat on the skin to round a horn, or back: what's left of the way - its owner's model space)
+        public HandTweak Tweak, TweakShown; // (moved by its owner from where it lay by itself, and as eased: Fork/ForkHands.cs)
+        public SkinPlace Place;             // (where exactly on the skin it was put - and where it's landed: Fork/ForkPick.cs)
+        public (SkinCloud? Cloud, int Vertex, SkinPlace Place) Landed;
+        public Pulling? Pull;               // (it takes what it holds along, there: Fork/ForkGrab.cs)
+        public float Longer;                // (its arm: this much longer than it is, 0.5 half as long again - Fork/ForkHands.cs)
+        public float WristRoom;             // (its wrist: this much further than one goes, for how its owner's turned it)
         public bool Away;                   // out of reach for now (let go; takes hold again when back in reach)
         public float FarFor;                // how long it's been out of reach (s)
         public Vector3 KeptOffset, KeptTurn;   // the part's pull while away, to put back
@@ -461,7 +471,10 @@ public sealed partial class Plugin {
                 if(vertex.Kind == ZoneKind.Penis && !float.IsNaN(vertex.T)) hold.GripT = Math.Clamp(vertex.T, GripMin, GripMax);
             }
         }
-        if(hold.ClickedVertex != spot || hold.ClickedCloud != cloud) hold.AnchorWheel = float.NaN;
+        if(continuing == null && Fork.KeepTweak && selfScoped == null && ForkMovable(hold)) hold.Tweak = hold.TweakShown = forkTweakLast[side];
+        var place = selfScoped != null || spot != clicked ? default : spot >= 0 && spot == forkTaking ? forkTakingAt : preview ? ForkPlaceFor(target.Actor, spot) : press is { } pressed && pressed.Vertex == spot && pressed.Target.Actor == target.Actor ? pressed.Place : default;
+        if(hold.ClickedVertex != spot || hold.ClickedCloud != cloud || hold.Place != place) hold.AnchorWheel = float.NaN;
+        hold.Place = place;
         hold.ClickedVertex = spot;
         hold.ClickedCloud = cloud;
         return hold;
@@ -558,7 +571,7 @@ public sealed partial class Plugin {
                     reachFactor >= 1f && looseDistance <= MathF.Min(looseReach * GrabStretch + 0.06f, takenAgain));
                 if(!preview && looseSaid.Add($"hand {zoneDef.Name} {fits}"))
                     Log.Warning($"[zones] {zoneDef.Name}: hand {(fits ? "reaches" : "doesn't reach")} it ({looseDistance:0.00} of {looseReach:0.00} - at {nearT:0.00} along)");
-                if(!fits && !anyReach) return false;
+                if(!fits && !anyReach && !ForkFar(looseReach, looseDistance)) return false;
             }
         }
         for(var i = 0; i < pick.Count; i++) {
@@ -570,7 +583,7 @@ public sealed partial class Plugin {
             var reaches = HandReaches(self.Address, sides[i], aimAt, out var armReach, out var armDistance);
             // (why not, for the log: how far the shoulder is from it, the arm's reach, how much higher / lower it is)
             if(!preview) handsMissWhy = $"{(sides[i] == 0 ? "left" : "right")} hand {armDistance:0.00} m from it, reaches {armReach * GrabStretch + 0.06f:0.00}, it's {aimAt.Y - ActorAt(self.Address).Y:0.00} m up from your feet";
-            if(!reaches && !anyReach) return false;
+            if(!reaches && !anyReach && !ForkFar(armReach, armDistance)) return false;
             // (walking over to it: not at the very edge of reach - that much closer first)
             if(reachFactor < 1f && armDistance > (armReach + 0.06f) * reachFactor) return false;
         }
@@ -720,6 +733,7 @@ public sealed partial class Plugin {
                 if(!locked && SelfActor() is { } me && ZoneDef.All[hold.Zone].Kind == ZoneKind.Hand && hold.Actor != me.Address) continue;
                 // (dragging someone by the tail: the same - /slappy tail, a click with that hand, or let go of everything)
                 if(!locked && hold.TailDrag) continue;
+                if(!locked && hold.Pull != null) continue;   // (what it's got hold of comes along till it's let go of: Fork/ForkGrab.cs)
                 hold.Releasing = true;
             }
     }
@@ -1506,11 +1520,13 @@ public sealed partial class Plugin {
         }
         // holding hands: only as far as a forearm turns comfortably (the palm a bit off rather than the forearm wrung)
         var maxRoll = ZoneDef.All[hold.Zone].Kind == ZoneKind.Hand ? MaxHoldingRoll : MaxForearmRoll;
+        var maxBend = MathF.Min(MaxWristBend + hold.WristRoom, MathF.PI);   // (a free hand's: further - Fork/ForkHands.cs)
+        if(hold.WristRoom > 0f) maxRoll += ForkRollMore;
         roll = Math.Clamp(roll, -maxRoll, maxRoll);
         // (the bend is what's left of the turn once the clamped roll is taken out)
         bend = Quaternion.Normalize(turn * Quaternion.Inverse(Quaternion.CreateFromAxisAngle(axis, roll)));
         var bendAngle = 2 * MathF.Acos(Math.Clamp(MathF.Abs(bend.W), 0, 1));
-        if(bendAngle > MaxWristBend) bend = Quaternion.Slerp(Quaternion.Identity, bend, MaxWristBend / bendAngle);
+        if(bendAngle > maxBend) bend = Quaternion.Slerp(Quaternion.Identity, bend, maxBend / bendAngle);
         // (your own hand on you: both as drawn no faster than this. The hand's way come right round, the forearm held at
         // its limit till the way was back on its side, then let go: a half turn back in one frame, the wrist's bend
         // over to its other side with it)
@@ -3246,7 +3262,9 @@ public sealed partial class Plugin {
             }
             // an ear / the tail / a lock of hair (as thick as an ear): held like a rope - the palm on it from your side, the
             // fingers wrapped round it
-            var looseGrip = !grip && def.Kind is ZoneKind.Ears or ZoneKind.Tail or ZoneKind.Hair && hold.Loose;
+            // (a horn: the same, as thick as it is there - Fork/ForkHorns.cs)
+            var horn = !grip && def.Kind == ZoneKind.Skin && HornGripNow(hold, dt);
+            var looseGrip = !grip && (horn || def.Kind is ZoneKind.Ears or ZoneKind.Tail or ZoneKind.Hair && hold.Loose);
             if(looseGrip && Read(pose, upper, out var looseShoulder, out _)) {
                 var gripPoint = Vector3.Transform(hold.GripPointWorld - rootAt, Quaternion.Inverse(rootTurn)) / rootScale;
                 var z = SafeNormal(Vector3.Transform(hold.ShaftDirWorld, Quaternion.Inverse(rootTurn)), Vector3.UnitY);
@@ -3265,6 +3283,7 @@ public sealed partial class Plugin {
                 // (the tail: as thick as its skin is there - the wheel's setting then a change to that: TailFit.cs)
                 if(def.Kind == ZoneKind.Tail && !float.IsNaN(hold.TailFitRadius))
                     looseRadius = MathF.Max(0.004f, hold.TailFitRadius + (config.TailRadius - TailRadiusUsual) * hold.Size) * looseUnit;
+                if(horn) looseRadius = hold.HornRound * looseUnit;
                 var looseDepth = (PalmDepth(actor, side) is var pd && pd > 0 ? pd : PalmThickness) * handGrow;
                 tubeOn = true;
                 tubeAt = gripPoint;
@@ -3275,7 +3294,7 @@ public sealed partial class Plugin {
                 palmFace = -radial;
                 fingerWay = wrapWay;
                 surface = gripPoint + radial * looseRadius;
-            } else looseGrip = false;
+            } else looseGrip = horn = false;
             // fingering her (a hand DPS on a pussy - HandDps.cs): down over her mound, the palm to her, the fingers along her
             // slit (rubbing her) - blended, through the stroke, to the middle finger in her; placed in her hips' own frame
             // (j_kosi) as the user posed it. The arm reaches for the middle knuckle, the fingers aimed (FingeringHand)
@@ -3439,7 +3458,8 @@ public sealed partial class Plugin {
             var wheel = (def.Kind == ZoneKind.Butt ? 0 : handDistance) * unit;   // the butt's wheel slides the spot instead
             var measuredDepth = PalmDepth(actor, side);
             var palmDepth = (measuredDepth > 0 ? measuredDepth : PalmThickness) * handGrow;
-            var touch = def.Kind == ZoneKind.Skin;   // resting on the skin anywhere: flat on it, nothing pulled
+            var touch = def.Kind == ZoneKind.Skin && !horn;   // resting on the skin anywhere: flat on it, nothing pulled
+            if(horn) hold.OwnFingers = hold.LandPalm = Vector3.Zero;
             hold.OwnBody = hold.Actor == actor;
             // holding hands: both hands meet between you, as in the example (their arm comes too - see the partners)
             // (holding both hands: face to face - each pair of hands between you on its side)
@@ -3581,6 +3601,7 @@ public sealed partial class Plugin {
                         if(!landOk && hold.Anchor != null && hold.AnchorCloud == skinCloud) hold.AnchorWheel = slide;   // (as it is, till the next spot)
                         else if(AnchorHand(hold, skinCloud, def.Kind, landAt)) {
                             hold.AnchorWheel = slide;
+                            ForkLands(hold, skinCloud);
                             if(slide != 0 && AnchorNow(hold, ToMine, TurnToMine, out var baseSpot, out var baseFacing)) {
                                 var forwardThere = Vector3.Transform(Vector3.Transform(partForward, rootTurn), Quaternion.Inverse(tTurn));
                                 var slideWay = SafeNormal(forwardThere - baseFacing * Vector3.Dot(forwardThere, baseFacing), forwardThere);
@@ -3750,7 +3771,7 @@ public sealed partial class Plugin {
                                             : armWay;
                                         break;
                                     case 2: fingerWay = armWay; break;
-                                    case 3: fingerWay = hold.ForeWay != Vector3.Zero ? Flat(hold.ForeWay, armWay) : armWay; break;
+                                    case 3: fingerWay = hold.ForeWay != Vector3.Zero ? Flat(hold.ForeWay, armWay) : armWay; if(ForkFree(actor)) fingerWay = ForkFingersOn(hold, fingerWay, outMine); break;   // (Fork/ForkHands.cs)
                                     case 4: hold.KeptWay = fingerWay = hold.KeptWay == Vector3.Zero ? fingerWay : Flat(hold.KeptWay, fingerWay); break;
                                     case 5: {
                                         var flipAt = shoulderAtNow.Y + config.FlipHeightBreasts / 100f;
@@ -3860,6 +3881,16 @@ public sealed partial class Plugin {
                 palmFace = hold.SmoothFace;
                 fingerWay = SafeNormal(hold.SmoothFingers - palmFace * Vector3.Dot(hold.SmoothFingers, palmFace), fingerWay);
             }
+            // (onto a horn from the skin beside it, or off it: there over a moment, not in a frame. Then as its owner's moved it - Fork/ForkHands.cs)
+            if(horn != hold.OnHorn) {
+                hold.OnHorn = horn;
+                hold.HandLag = !preview && hold.LastPalm != Vector3.Zero && hold.Weight > 0.5f ? hold.LastPalm - palmTarget : Vector3.Zero;
+                hold.LooseWeighed = false;
+            }
+            hold.HandLag *= MathF.Exp(-Math.Clamp(dt, 0, 0.1f) * 9f);
+            palmTarget += hold.HandLag;
+            hold.LastPalm = palmTarget;
+            if(!grip) ForkMoved(hold, side, touch && onSkin, unit, preview ? 0f : dt, ref palmTarget, ref palmFace, ref fingerWay);
             // both hands on the same spot: the one placed later rests on the back of the other - not sunk through it. Off
             // the skin by a hand's thickness where they meet, less as they come apart (none 8 cm off)
             if(!hold.Slap && !hold.Pat && def.Kind != ZoneKind.Hand && hands[1 - side] is { Releasing: false, Away: false, Slap: false } under &&
@@ -4014,6 +4045,7 @@ public sealed partial class Plugin {
                 hold.GripTopRoom = GripTopStart;
             }
             Phase(ref phase, "set: 5 arm solve");
+            ForkArmLonger(hold, actor, body, pose, upper, fore, hand, palmTarget - (natural != null || plainOffset ? Vector3.Transform(palmOnHand, handGoal) : Vector3.Zero), preview ? 0f : dt, touched);   // (Fork/ForkHands.cs)
             var probePoles = preview ? null : ArmPolesNow(side);   // (debug logging on: the elbow's way step by step - ArmJitter.cs)
             // a few rounds: bend the arm so the palm (not the wrist) lands on the spot, with the hand posed as it'll end up
             for(var round = 0; round < 3; round++) {
@@ -4196,6 +4228,7 @@ public sealed partial class Plugin {
             }
             // (the skin round the shoulder goes with the upper arm as the game's own does - ArmHelperBones.cs)
             ShoulderHelperFollow(body, pose, side, upper, touched);
+            ForkArmDrawn(hold, body, pose, side, upper, fore, hand, touched);
             Phase(ref phase, "set: 6 fingers, after");
             if(!preview) hold.Joints = ArmJointsOf(pose, upper, fore, hand, chestTurn);
             // the fingers curl toward the palm side; the thumb comes round a little less
@@ -4206,7 +4239,7 @@ public sealed partial class Plugin {
                 wrapHold = hold;
                 // the shaft: the hand's shape for its thickness (Grip hand logic), then each finger and the thumb onto it. The
                 // preview: settled at once (its grip isn't kept from one look to the next)
-                if(grip && TableGrip(actor, body, pose, side, touched, 2f * tubeRadius, false, preview ? 0f : dt)) {
+                if((grip || horn) && TableGrip(actor, body, pose, side, touched, 2f * tubeRadius, false, preview ? 0f : dt)) {
                     if((tubeOn || contactOn) && config.WrapFingers && !handsCheapNow) using(Time("hands: fingers wrap")) WrapFingers(body, pose, side, touched, hold);
                 } else if(grip || looseGrip) GripFingersPose(body, pose, side, touched, 0);
                 else if(fingering) {
@@ -4265,6 +4298,7 @@ public sealed partial class Plugin {
                         Curl(body, pose, new[] { $"j_{finger}_a_{s}", $"j_{finger}_b_{s}", $"iv_{finger}_c_{s}" }, palmFacing, config.FingerCurl, touched);
                     Curl(body, pose, new[] { $"j_oya_a_{s}", $"j_oya_b_{s}" }, palmFacing, config.ThumbCurl, touched);
                 }
+                ForkFingers(hold, body, pose, side, palmFacing, touched);
                 // out of your arm's reach (they walked off): let go for now - the part springs back - and take hold again
                 // once they're back in reach (a bit inside it: no flickering at the edge)
                 // (and someone else round behind you - you turned away: the same)
@@ -4323,7 +4357,10 @@ public sealed partial class Plugin {
                     // (your own body - your head, your back: never for the shoulder's range either. It's always there to reach;
                     // at the range's edge the hand came off, dropped to your side and went back up, over and over)
                     // (an elbow swung round by its owner: theirs to put there, the hand stays)
-                    var noShoulder = hold.Actor == actor || hold.ElbowTwist != 0 || def.Kind is ZoneKind.Ears or ZoneKind.Tail or ZoneKind.Hair;
+                    // (their arms go anywhere: no shoulder, no way they're turned, only much too far - Fork/ForkHands.cs)
+                    var free = ForkFree(actor);
+                    if(free) turnedAway = 0;
+                    var noShoulder = hold.Actor == actor || hold.ElbowTwist != 0 || horn || free || def.Kind is ZoneKind.Ears or ZoneKind.Tail or ZoneKind.Hair;
                     // (a pair's hand on the tail / a lock of hair that they say they have: their screen lets go of it, not this one.
                     // Here it's measured against the part as it hung before it's pulled to them - it let go at once and never took
                     // hold again)
@@ -4333,6 +4370,7 @@ public sealed partial class Plugin {
                         // you, or gone till you get off)
                         // (both their hands: they come round to face you - out of reach for a moment meanwhile)
                         var letGo = def.Kind == ZoneKind.Hand && FacingPair(actor, hold.Actor) ? 0.8f : config.LetGoPast / 100f;
+                        if(free && def.Kind != ZoneKind.Hand) letGo = MathF.Max(letGo, ForkFarMost);
                         // (leaning in to a kiss: the lean comes after this in the frame - what's too far from the shoulder
                         // standing up is in reach once leant; the kiss puts the hand on it)
                         // (fingering yourself: never let go for the shoulder's range - only for the distance; reaching down
@@ -4350,7 +4388,7 @@ public sealed partial class Plugin {
                             if(!hold.Finger) LetPartGoForNow(hold);   // (fingering: no part pulled to let go of)
                             if(local) Log.Warning(FormattableString.Invariant($"[hands] let go for now (side {side}): distance {distance:0.000} reach {reach:0.000} (past by {letGo:0.00}), turned away {turnedAway:0}° (most {config.FaceAwayAngle:0}), shoulder past its range by {shoulderOver:0}°, riding {SelfRiding()}, self {hold.Actor == actor}, target {palmTarget}"));
                         }
-                    } else if(theirs || (distance < reach * (1 + config.LetGoPast / 100f - 0.13f) || kissing) && turnedAway < config.FaceAwayAngle - 10 && (shoulderBack <= 0f || noShoulder) &&
+                    } else if(theirs || (distance < reach * (1 + (free ? MathF.Max(config.LetGoPast / 100f, ForkFarMost) : config.LetGoPast / 100f) - 0.13f) || kissing) && turnedAway < config.FaceAwayAngle - 10 && (shoulderBack <= 0f || noShoulder) &&
                         !(local && hold.Actor != actor && SelfRiding())) {
                         hold.Away = false; hold.FarFor = 0;
                         if(!hold.Finger) TakePartAgain(hold);

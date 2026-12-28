@@ -2,6 +2,48 @@
 
 Modified from Slappy & Grabby 0.1.1933 (commit a2d3036) on 28 December 2026.
 
+## 1.2.0
+
+(1.1.0 was never published: what it had is in here, but for its automatic helpers.)
+
+Grab, a new mode for your hands:
+
+- What you take hold of comes along: a head, a neck, a shoulder, an arm, a leg, all of them. Hold and drag; scroll for nearer and further.
+- It goes by weight and joints. The neck gives first, then the back, then the hips; pulled further they step after you. Let go of, they swing back.
+- Let go of the button and the hand keeps hold: walk off and they come with you. A click lets go.
+- Only drawn: nobody's character is really moved. Pairs with 1.2.0 see it too, and can turn it off for themselves ("Pairs can move me").
+
+Reaching:
+
+- Hands go where you click and stay till you let go: any angle, behind you, through anything. The shoulder, turning away and the distance no longer take them off.
+- Arms get longer for what they can't reach, as far as a slider allows (50% as it comes, up to 200%).
+- On yourself a hand lies where you clicked. Before, it was moved to a spot your arm had an easier way to.
+
+Placing hands:
+
+- A hand goes to the very spot under the mouse, to the millimetre. Before, to the nearest of the skin's points, up to 2 cm off, and close up there often was none near enough.
+- Clicking hair on a head holds the head through it. "Hold the head, not the hair" off: it pulls that lock, as before.
+- "Only them": the mouse goes through your own body. With a button and a key.
+- An ear is only taken where the ear is, not anywhere in the circle round it.
+- A hand that's on someone can be turned, shifted, lifted, tilted, rolled and closed with sliders, up to 30 cm off and right round. The wheel turns it, with the grab key held.
+
+Horns:
+
+- A hand on a horn closes round it, as thick as it is there, and slides along it. Horns are found by their shape, in the face's model, a hair or headgear mod.
+- An Au Ra's horns no longer have an ear's circle in front of them, that took the grab.
+
+Scratches:
+
+- Every nail draws its own line, from where that fingertip really is. Before, four lines were drawn round the palm's spot.
+- Scratches and bites show on bare skin only, never on what's worn over it. They lie flat on the skin from every side.
+- Pairs need this version too to see each other's new scratches.
+
+All of it has a switch in Moves & marks. With "Reach anywhere", "Exact spot", "Hold the head, not the hair", "Hands close round horns" and "Wheel turns the hand" off, grabs are posed exactly as in 1.0.2.
+
+Changed files of the original: `Hands.cs`, `Interaction.cs`, `SkinPoints.cs`, `SkinTrack.cs`, `ElbowSwing.cs`, `KeyCombos.cs`, `Plugin.cs`, `SettingsCatalog.cs`. New in `source/Fork`: `ForkGrab.cs`, `BodyPull.cs`, `ForkPick.cs`, `SkinRay.cs`, `ForkHands.cs`, `HandTweak.cs`, `ForkHorns.cs`, `HornShape.cs`.
+
+`tests/ForkPose` now also puts hands on a second body, from the click to the posed hand, and pulls that body about.
+
 ## 1.0.2
 
 Lighter, and otherwise the same - this time in the original's code too:

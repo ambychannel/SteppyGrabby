@@ -596,7 +596,9 @@ public sealed partial class Plugin {
             // (letting go: as it is. A slap: where it was aimed)
             using var timed = Time("elbow: fingers, rest");
             if(hold.FingersFor == -2 || (!handsCheapNow && !hold.Releasing && hold.FingersFor != hold.SpotVertex)) PickFingers();
-            if(!handsCheapNow && !hold.Releasing && !hold.Slap) FindRest();
+            // (arms that go anywhere: it lies where it was put - Fork/ForkHands.cs)
+            if(ForkFree(actor)) { if(hold.RestVertex >= 0) { hold.RestVertex = -1; hold.AnchorWheel = float.NaN; } hold.RestTries = null; }
+            else if(!handsCheapNow && !hold.Releasing && !hold.Slap) FindRest();
         }
         // a hand on your own body: the elbow goes to the best way there is and stays there. Every way's price is kept over the last
         // breaths while the hand's still (followed as it went, the best way moved about with every breath and the elbow ticked like a

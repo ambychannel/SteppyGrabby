@@ -855,6 +855,7 @@ public sealed partial class Plugin {
         contactOwed = (hold, toMine, turnToMine);
         if(!surfaceOn || hold.NearPatches is not { Patches.Length: > 0 }) ContactsAll();   // (no triangles: the hand goes by these)
         SkinUnder(body, pose, cloud, surfaceOn ? hold.NearPatches : null);
+        ForkExactSpot(hold, body, pose, cloud, ref spot, ref facing);   // (Fork/ForkPick.cs)
         return true;   // (the spot's found - few points round it for the fingers or not: that sent the hand off the skin)
     }
 

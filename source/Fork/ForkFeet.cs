@@ -15,8 +15,8 @@ namespace GrabbySlappy;
 //   - On someone: whoever a grab of yours may go on, and only they (ForkState.cs, ForkMay).
 //   - Off again: the same button's quick click on nothing, "Feet down", let go of everything, walking off, or a spot gone too far.
 public sealed partial class Plugin {
-    internal enum ForkMouse { Hands, Feet, Bite, Scratch }
-    /// <summary>What the grab key and the mouse do: the hands' (as ever), the feet's, the teeth's, the nails'.</summary>
+    internal enum ForkMouse { Hands, Feet, Bite, Scratch, Grab }
+    /// <summary>What the grab key and the mouse do: the hands' (as ever), the feet's, the teeth's, the nails' - or the hands take what they hold along.</summary>
     internal ForkMouse forkMouse;
 
     private readonly bool[] footDown = new bool[2];

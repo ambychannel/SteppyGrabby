@@ -11,6 +11,13 @@ using FFXIVClientStructs.Havok.Common.Base.Math.QsTransform;
 unsafe sealed partial class Tests {
     /// <summary>The same body with fingers, and the little bones an arm's skin hangs on.</summary>
     private void Fingers() {
+        FingerBones();
+        methods.Clear();
+        Start();
+        foreach(var field in P.GetFields(All).Where(f => !f.IsStatic && f.GetValue(me) == null && f.FieldType is { IsAbstract: false } t && (t.IsGenericType || t.Name == "Settings") && t.GetConstructor(Type.EmptyTypes) != null)) field.SetValue(me, Activator.CreateInstance(field.FieldType));
+    }
+
+    private void FingerBones() {
         var more = Bones.ToList();
         foreach(var (s, x) in new[] { ("l", 1f), ("r", -1f) }) {
             Vector3 On(float out_, float down, float ahead) => new((.30f + out_) * x, .90f - down, .02f + ahead);
@@ -29,9 +36,6 @@ unsafe sealed partial class Tests {
         }
         Bones = more.ToArray();
         restTurn = new Quaternion[Bones.Length];
-        methods.Clear();
-        Start();
-        foreach(var field in P.GetFields(All).Where(f => !f.IsStatic && f.GetValue(me) == null && f.FieldType is { IsAbstract: false } t && (t.IsGenericType || t.Name == "Settings") && t.GetConstructor(Type.EmptyTypes) != null)) field.SetValue(me, Activator.CreateInstance(field.FieldType));
     }
 
     private void Theirs() {

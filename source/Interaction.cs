@@ -32,6 +32,7 @@ public sealed partial class Plugin {
         public bool Hands;            // grabbed with your character's hand(s), not by dragging
         public ImGuiMouseButton Button;   // left click: your left hand; right click: your right hand
         public int Vertex = -1;           // the skin point clicked (the hand goes there), -1: by circle
+        public SkinPlace Place;           // (...and where exactly: Fork/ForkPick.cs)
         public HandHold? Touch;           // a hand resting on the skin (anywhere): it slides along under the mouse
         public Vector2 SlidMouse;         // (where the mouse was when it was last looked at where to)
         public int Arm = -1;              // (sliding over your own skin: the arm of yours it has been on - 0 left, 1 right)
@@ -139,13 +140,14 @@ public sealed partial class Plugin {
             (config.InGpose || !Client.IsGPosing) && (config.InDuty || !InDuty || InCutscene);
         // (the kiss key held - or, kissing on, the group key: the mouse is the lips'; the grab key still grabs)
         {
-            var (feet, bite) = ForkTakesMouse(held, grabOn || group);
-            forkMouseUsed = feet;
-            var lips = held && !feet && (bite || kissKey || (kissMode && group));
+            var (feet, bite, grabs) = ForkTakesMouse(held, grabOn || group);
+            (forkMouseUsed, forkMouseGrabs) = (feet, grabs);
+            var lips = held && !feet && !grabs && (bite || kissKey || (kissMode && group));
             if(lips && !kissHeldDown) kissBiting = bite;
-            if(feet || lips || !(grabOn || group)) held = false;
+            if(feet || grabs || lips || !(grabOn || group)) held = false;
             UpdateKissInput(lips);
             if(feet) UpdateForkFeetInput();
+            if(grabs) UpdateForkGrabInput();
         }
         grabOverlayUp = held;
         if(!held) {
@@ -251,7 +253,8 @@ public sealed partial class Plugin {
         // ears / tail (no skin dots of their own yet): their circle under the mouse wins over the skin round them (hair,
         // butt). A lock of hair's circle only where the skin in front under the mouse is the hair itself, or there's none
         // (not to a hand sliding over the rest of them)
-        var looseHovered = hovered >= 0 && ZoneDef.All[targets[hovered].Zone].Kind is ZoneKind.Ears or ZoneKind.Tail && !SlidesFree(targets[hovered].Actor);
+        var looseHovered = hovered >= 0 && ZoneDef.All[targets[hovered].Zone].Kind is ZoneKind.Ears or ZoneKind.Tail && !SlidesFree(targets[hovered].Actor) &&
+            !(ZoneDef.All[targets[hovered].Zone].Kind == ZoneKind.Ears && ForkEarsBySkin(targets[hovered].Actor));
         var hairHovered = hovered >= 0 && ZoneDef.All[targets[hovered].Zone].Kind == ZoneKind.Hair;
         if(!fixedGrab && !pickIdle && config.MeshPick && !looseHovered && haveCamera) {
             var pickCamera = circleCamera;
@@ -324,7 +327,7 @@ public sealed partial class Plugin {
             // (a hand resting there and sliding along: a breast, the butt are more skin to it - it stopped at their edge. Hair as well, on yourself)
             var gliding = picked && press is { Grabbing: true, Touch: { Releasing: false } rubbing } && rubbing.Actor == pickedActor;
             if(picked && !SlidesFree(pickedActor) && skins.TryGetValue(pickedActor, out var hairCloud) && pickedVertex >= 0 && pickedVertex < hairCloud.Vertices.Count &&
-               hairCloud.Vertices[pickedVertex].Area == TouchArea.Hair) {
+               hairCloud.Vertices[pickedVertex].Area == TouchArea.Hair && !ForkHeadPicked(pickedActor, pickedVertex)) {
                 if(config.ZoneOn(ZoneKind.Hair) && !HairRefused(pickedActor) && HairTarget(pickedActor, pickedVertex, pickCamera, out var hairTarget)) {
                     targets.RemoveAll(t => t.Actor == pickedActor && t.Zone == HairZone);   // (their circle on the lock nearest the mouse: this one instead)
                     targets.Add(hairTarget);
@@ -351,8 +354,9 @@ public sealed partial class Plugin {
                     if(press is { Grabbing: true, Touch: { Releasing: false } touching } && touching.Actor == pickedActor &&
                         SlideMoved(press, mouse) && skins.TryGetValue(pickedActor, out var touchCloud) && SlideDue(touching)) {
                         press.SlidMouse = mouse;
-                        if(touching.ClickedVertex != pickedVertex) {
-                            touching.ClickedVertex = pickedVertex;
+                        var slidTo = HornStays(touching, touchCloud, pickedVertex, mouse);   // (round a horn: along it - Fork/ForkHorns.cs)
+                        if(ForkSlid(touching, pickedActor, slidTo) | touching.ClickedVertex != slidTo) {
+                            touching.ClickedVertex = slidTo;
                             touching.ClickedCloud = touchCloud;
                             touching.AnchorWheel = float.NaN;   // lands again there, gliding over
                         }
@@ -398,6 +402,7 @@ public sealed partial class Plugin {
                 Button = handClicked[1] || (handDown[1] && !handDown[0])   // (which hand - kept as the mouse button it's by default)
                     ? ImGuiMouseButton.Right : ImGuiMouseButton.Left,
                 Vertex = meshVertex,
+                Place = ForkPlaceFor(targets[hovered].Actor, meshVertex),
             };
             // (hair: the lock under the mouse is the one slapped / pulled)
             if(press.Target.Lock is { } pressedLock) PickHair(press.Target.Actor, pressedLock);
@@ -492,7 +497,7 @@ public sealed partial class Plugin {
                     if(distance < nearest) { nearest = distance; focus = h; }
                 }
             }
-            if(focus != null) {
+            if(focus != null && !ForkWheelTurns(focus, wheelTurn)) {
                 // the penis without its skin known: the wheel sets how thick it is (the hand wraps round it)
                 if(ZoneDef.All[focus.Zone].Kind == ZoneKind.Penis && !(config.SnapToSkin && SkinReady(focus.Actor, ZoneKind.Penis))) {
                     if(MeasuredRadius(focus.Actor) > 0)
@@ -562,6 +567,7 @@ public sealed partial class Plugin {
             var isSelf = selfScoped != null ? obj.Address == selfScoped.Address
                 : self != null && (obj.Address == self.Address || (gpose && obj.ObjectIndex >= 200 && SameName(obj, self)));
             if(isSelf ? !config.Self : !config.Others) continue;
+            if(!ForkPicks(obj.Address, isSelf)) continue;   // (Fork/ForkPick.cs)
             // other players: only your pairs (GPose's own copies aside); NPCs: anyone
             if(!isSelf && obj is Dalamud.Game.ClientState.Objects.SubKinds.IPlayerCharacter &&
                !gpose && !IsPair(obj.Address) && !StrangersTest && !LocalOne(obj.Address)) continue;   // (test: anyone; your test copy)
@@ -639,6 +645,8 @@ public sealed partial class Plugin {
                 if(heldZone.HasValue ? z != heldZone.Value : !config.ZoneOn(zone.Kind)) continue;
                 if(LalaOff(zone.Kind) && LalaGuard(actor)) continue;
                 if(zone.Kind is ZoneKind.Skin or ZoneKind.Hand) continue;   // (by the skin itself, no circle)
+                if(zone.Kind == ZoneKind.Ears && !heldZone.HasValue && HornsForEars(actor)) continue;   // (horns, no ears: by the skin too - Fork/ForkHorns.cs)
+                if(zone.Kind == ZoneKind.Hair && !heldZone.HasValue && Fork is { HoldHead: true, ExactSpot: true } && config is { UseHands: true, MeshPick: true }) continue;   // (the head's held through it - Fork/ForkPick.cs)
                 if(zone.Kind == ZoneKind.Hair) {
                     // hair: one circle, on the lock nearest the mouse where it's nearest (everything: on the lock being
                     // pulled - where a hand on it is looked for). Their hair set not to be grabbed: none
@@ -1086,7 +1094,8 @@ public sealed partial class Plugin {
                     ? Vector3.DistanceSquared(cloud.Vertices[hold.ClickedVertex].Rest, cloud.Vertices[vertex].Rest) : 1e6f;
                 if(from < nearestDistance) { nearestDistance = from; nearest = hold; }
             }
-            if(nearest != null && nearest.ClickedVertex != vertex && SlideDue(nearest)) {
+            if(nearest != null && (nearest.ClickedVertex != vertex || nearest.Place != ForkPlaceFor(actor, vertex)) && SlideDue(nearest)) {
+                ForkSlid(nearest, actor, vertex);
                 nearest.ClickedVertex = vertex;
                 nearest.ClickedCloud = cloud;
                 nearest.AnchorWheel = float.NaN;
