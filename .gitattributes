@@ -1,0 +1,8 @@
+# Text as each system likes it, everything else exactly as it is.
+* text=auto
+*.sh text eol=lf
+*.zip binary
+*.dll binary
+*.png binary
+*.wav binary
+*.ogg binary

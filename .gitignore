@@ -1,0 +1,10 @@
+bin/
+obj/
+out/
+dalamud/
+.vs/
+.idea/
+.vscode/
+*.user
+latest.zip
+__pycache__/

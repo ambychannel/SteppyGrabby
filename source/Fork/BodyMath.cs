@@ -1,0 +1,226 @@
+using System;
+using System.Collections.Generic;
+using System.Numerics;
+
+namespace GrabbySlappy;
+
+/// <summary>
+/// The arithmetic behind the fork's poses: no game types, no state. Kept apart so tests/ForkMath can run it without the game.
+/// Axes are the skeleton's model space: +X the character's left, +Y up, +Z forward. Angles in degrees unless said.
+/// </summary>
+internal static class BodyMath {
+    internal const float Deg = MathF.PI / 180f;
+
+    internal static Vector3 Unit(Vector3 v, Vector3 otherwise) {
+        var length = v.Length();
+        return length > 1e-6f && float.IsFinite(length) ? v / length : otherwise;
+    }
+
+    internal static float Smooth(float x) { x = Math.Clamp(x, 0f, 1f); return x * x * (3f - 2f * x); }
+
+    /// <summary>How much of the way to go this frame, whatever the frame rate.</summary>
+    internal static float Ease(float dt, float speed) => 1f - MathF.Exp(-Math.Max(dt, 0f) * speed);
+
+    /// <summary>The shortest turn that takes one direction onto another. Exact for small angles too, and defined when they're opposite.</summary>
+    internal static Quaternion Swing(Vector3 from, Vector3 to) {
+        from = Unit(from, Vector3.UnitY);
+        to = Unit(to, Vector3.UnitY);
+        var dot = Vector3.Dot(from, to);
+        if(dot < -0.99999f) {
+            var side = Vector3.Cross(from, MathF.Abs(from.X) < 0.9f ? Vector3.UnitX : Vector3.UnitY);
+            return Quaternion.CreateFromAxisAngle(Unit(side, Vector3.UnitZ), MathF.PI);
+        }
+        return Quaternion.Normalize(new Quaternion(Vector3.Cross(from, to), 1f + dot));
+    }
+
+    // ---------------------------------------------------------------- a leg (or an arm)
+
+    /// <summary>Where a limb's middle and end joints go. Short: how far the end stays from what was asked, in the same units.</summary>
+    internal readonly record struct Limb(Vector3 Middle, Vector3 End, float Short);
+
+    internal const float LimbMost = 0.9995f;     // (never quite straight: there'd be no telling which way it bends)
+
+    /// <summary>A two-bone limb reaching for a point. The middle joint bends toward <paramref name="pole"/>. The bones keep their lengths.</summary>
+    internal static Limb Reach(Vector3 root, float upper, float lower, Vector3 target, Vector3 pole) {
+        var line = target - root;
+        var asked = line.Length();
+        var along = Unit(line, -Vector3.UnitY);
+        var far = Math.Clamp(asked, MathF.Abs(upper - lower) + 0.004f * (upper + lower), (upper + lower) * LimbMost);
+        var outward = pole - along * Vector3.Dot(pole, along);
+        if(outward.LengthSquared() < 1e-8f) outward = Vector3.Cross(along, MathF.Abs(along.X) < 0.9f ? Vector3.UnitX : Vector3.UnitY);
+        outward = Unit(outward, Vector3.UnitZ);
+        var bend = MathF.Acos(Math.Clamp((upper * upper + far * far - lower * lower) / (2f * upper * far), -1f, 1f));
+        var middle = root + (along * MathF.Cos(bend) + outward * MathF.Sin(bend)) * upper;
+        return new(middle, root + along * far, MathF.Max(0f, asked - far));
+    }
+
+    // ---------------------------------------------------------------- a foot on a surface
+
+    /// <summary>
+    /// A shoe's sole at rest: the ankle, and the heel and the ball of the foot where they touch the floor (model space).
+    /// </summary>
+    internal readonly record struct Sole(Vector3 Ankle, Vector3 Heel, Vector3 Ball) {
+        internal Vector3 At(float along) => Vector3.Lerp(Heel, Ball, Math.Clamp(along, 0f, 1f));
+        internal Vector3 Forward { get { var f = Ball - Heel; f.Y = 0f; return Unit(f, Vector3.UnitZ); } }
+    }
+
+    /// <summary>
+    /// Which way the toes point on a surface facing <paramref name="normal"/>: ahead, as far as the surface allows.
+    /// On an upright one there's no ahead left, so they point up it.
+    /// </summary>
+    internal static Vector3 ToesOn(Vector3 normal, Vector3 ahead) {
+        var flat = ahead - normal * Vector3.Dot(ahead, normal);
+        var up = Vector3.UnitY - normal * normal.Y;
+        var steep = Smooth((MathF.Abs(Vector3.Dot(ahead, normal)) - 0.5f) / 0.4f);
+        return Unit(flat * (1f - steep) + up * steep, Unit(Vector3.Cross(Vector3.UnitX, normal), Vector3.UnitZ));
+    }
+
+    /// <summary>A surface's facing, brought within reach of an ankle: no further than <paramref name="most"/> degrees off the way the leg comes from.</summary>
+    internal static Vector3 AnkleAllows(Vector3 normal, Vector3 toHip, float most) {
+        normal = Unit(normal, Vector3.UnitY);
+        toHip = Unit(toHip, Vector3.UnitY);
+        var off = MathF.Acos(Math.Clamp(Vector3.Dot(normal, toHip), -1f, 1f));
+        var limit = most * Deg;
+        if(off <= limit) return normal;
+        return Unit(Vector3.Transform(normal, Quaternion.Slerp(Quaternion.Identity, Swing(normal, toHip), (off - limit) / off)), normal);
+    }
+
+    /// <summary>The foot's turn away from how it is at rest: its sole flat on the surface, its toes that way, turned on the spot by <paramref name="yaw"/>.</summary>
+    internal static Quaternion FootOn(in Sole sole, Vector3 normal, Vector3 toes, float yaw) {
+        var rest = Frame(Vector3.UnitY, sole.Forward);
+        normal = Unit(normal, Vector3.UnitY);
+        var there = Frame(normal, toes);
+        return Quaternion.Normalize(Quaternion.CreateFromAxisAngle(normal, yaw * Deg) * there * Quaternion.Inverse(rest));
+    }
+
+    /// <summary>Where the ankle has to be for that bit of the sole to touch there.</summary>
+    internal static Vector3 AnkleFor(in Sole sole, Vector3 contact, Quaternion foot, float along) => contact + Vector3.Transform(sole.Ankle - sole.At(along), foot);
+
+    private static Quaternion Frame(Vector3 up, Vector3 forward) {
+        forward = Unit(forward - up * Vector3.Dot(forward, up), MathF.Abs(up.Z) < 0.9f ? Unit(Vector3.UnitZ - up * up.Z, Vector3.UnitZ) : Vector3.UnitY);
+        var left = Vector3.Cross(up, forward);
+        return Quaternion.Normalize(Quaternion.CreateFromRotationMatrix(new Matrix4x4(
+            left.X, left.Y, left.Z, 0, up.X, up.Y, up.Z, 0, forward.X, forward.Y, forward.Z, 0, 0, 0, 0, 1)));
+    }
+
+    internal const float StompRise = 0.30f, StompHits = 0.40f, StompOver = 0.62f;   // (s: the knee all the way up, the sole on it, done)
+
+    /// <summary>How high over its spot a stomping foot is, <paramref name="t"/> seconds in: 0 on it, 1 the knee all the way up.</summary>
+    internal static float Stomp(float t) {
+        if(t <= 0f || t >= StompHits) return 0f;
+        if(t < StompRise) return Smooth(t / StompRise);
+        var down = (t - StompRise) / (StompHits - StompRise);
+        return 1f - down * down * down;   // (faster and faster, right into it)
+    }
+
+    // ---------------------------------------------------------------- bending over
+
+    /// <summary>How a bend is shared up the body: the hips, then the three joints of the back. 1 together.</summary>
+    internal static (float Hips, float Low, float Middle, float High) BendShares(float curl) {
+        curl = Math.Clamp(curl, 0f, 1f);
+        static float Mix(float a, float b, float t) => a + (b - a) * t;
+        return (Mix(0.76f, 0.28f, curl), Mix(0.10f, 0.22f, curl), Mix(0.08f, 0.26f, curl), Mix(0.06f, 0.24f, curl));
+    }
+
+    /// <summary>
+    /// Where the hips go so a bent body doesn't tip over: back as the weight goes forward, and down with the knees.
+    /// Parts of the body's size.
+    /// </summary>
+    internal static Vector3 BendHips(float over, float hipShare, float knees) {
+        var forward = MathF.Sin(Math.Clamp(over, -30f, 120f) * hipShare * Deg);
+        var bent = Math.Clamp(MathF.Abs(over) / 90f, 0f, 1f);
+        return new Vector3(0f, -0.28f * Math.Clamp(knees, 0f, 1f) * Smooth(bent), -0.17f * forward);
+    }
+
+    /// <summary>How far down a hip has to come for its leg to get to its ankle: straight down, no further than it takes. 0: it gets there.</summary>
+    internal static float HipDown(Vector3 hip, Vector3 ankle, float most) {
+        var way = ankle - hip;
+        var flat = way.X * way.X + way.Z * way.Z;
+        if(way.LengthSquared() <= most * most || flat >= most * most) return 0f;
+        return MathF.Max(0f, -way.Y - MathF.Sqrt(most * most - flat));
+    }
+
+    /// <summary>Where the hips go for a foot that's up: over the one that stands, and down as far as the leg needs (each at size 1; Needs: HipDown's, from where they'd be without it).</summary>
+    internal static Vector3 FeetHips((float Weight, float Needs) left, (float Weight, float Needs) right) {
+        var aside = (left.Weight > 0f && right.Weight <= 0f ? -left.Weight : 0f) + (right.Weight > 0f && left.Weight <= 0f ? right.Weight : 0f);
+        return new Vector3(0.045f * aside, -Math.Clamp(MathF.Max(left.Needs * left.Weight, right.Needs * right.Weight), 0f, 0.16f), 0f);
+    }
+
+    internal const float PickSeconds = 2.6f, PickOver = 100f, PickKnees = 0.95f;
+
+    /// <summary>Picking something up: how far down (0 to 1), and how far the hand has reached for it.</summary>
+    internal static (float Down, float Hand) PickUp(float t) {
+        if(t <= 0f || t >= PickSeconds) return (0f, 0f);
+        var down = Smooth(t / 0.9f) * (1f - Smooth((t - 1.35f) / (PickSeconds - 1.35f)));
+        var hand = Smooth((t - 0.35f) / 0.65f) * (1f - Smooth((t - 1.35f) / 0.7f));
+        return (down, hand);
+    }
+
+    // ---------------------------------------------------------------- breathing
+
+    /// <summary>
+    /// How full the lungs are, 0 to 1, that far through a breath (0 to 1). In quicker than out, a rest at the bottom - which hard breathing has no time for.
+    /// </summary>
+    internal static float Lungs(float phase, float hard) {
+        phase -= MathF.Floor(phase);
+        hard = Math.Clamp(hard, 0f, 1f);
+        var rest = 0.24f * (1f - hard);
+        var inhale = 0.40f + 0.06f * hard;
+        var exhale = 1f - rest - inhale;
+        if(phase < inhale) return Smooth(phase / inhale);
+        phase -= inhale;
+        return phase < exhale ? 1f - Smooth(phase / exhale) : 0f;
+    }
+
+    /// <summary>Getting your breath back: how hard and how fast, <paramref name="t"/> of the way (0 to 1) from gasping to calm.</summary>
+    internal static (float Depth, float Rate) CatchBreath(float t, float depth, float rate) {
+        var calm = Smooth(t);
+        return (depth + (0.18f - depth) * calm, rate + (14f - rate) * calm);
+    }
+
+    // ---------------------------------------------------------------- marks
+
+    /// <summary>The dents teeth leave, in metres on the skin (across, up): two arches facing each other. Size: how big each dent is.</summary>
+    internal static List<(Vector2 At, float Size)> BiteDents() {
+        var dents = new List<(Vector2, float)>(14);
+        for(var jaw = 0; jaw < 2; jaw++) {
+            var way = jaw == 0 ? 1f : -1f;
+            var wide = jaw == 0 ? 0.0215f : 0.0185f;   // (the lower arch is the narrower one)
+            for(var i = 0; i < 7; i++) {
+                var angle = (i - 3) / 3f * 62f * Deg;
+                var canine = MathF.Abs(i - 3) == 2;
+                dents.Add((new Vector2(MathF.Sin(angle) * wide, way * (0.0045f + MathF.Cos(angle) * 0.0125f)), canine ? 0.0034f : 0.0027f));
+            }
+        }
+        return dents;
+    }
+
+    /// <summary>How strong a mark still is, that much of its life gone: full at first, then slowly away.</summary>
+    internal static float MarkLeft(float gone) => gone <= 0f ? 1f : gone >= 1f ? 0f : 1f - Smooth((gone - 0.35f) / 0.65f);
+
+    /// <summary>How thick a scratch is that far along it (0 to 1): in quickly, trailing off.</summary>
+    internal static float ScratchThick(float along) => MathF.Min(Smooth(along / 0.08f), 0.25f + 0.75f * (1f - Smooth((along - 0.55f) / 0.45f)));
+
+    /// <summary>A path through points, evenly spaced, as straight pieces. Ends included.</summary>
+    internal static List<Vector3> Even(IReadOnlyList<Vector3> path, float step, int most) {
+        var made = new List<Vector3>();
+        if(path.Count == 0) return made;
+        float all = 0f;
+        for(var i = 1; i < path.Count; i++) all += Vector3.Distance(path[i - 1], path[i]);
+        if(!(all > 1e-5f) || !float.IsFinite(all)) { made.Add(path[0]); return made; }
+        var pieces = Math.Clamp((int)MathF.Ceiling(all / MathF.Max(step, 1e-4f)), 1, Math.Max(most - 1, 1));
+        var each = all / pieces;
+        made.Add(path[0]);
+        float done = 0f, next = each;
+        for(var i = 1; i < path.Count; i++) {
+            var length = Vector3.Distance(path[i - 1], path[i]);
+            while(length > 1e-7f && next <= done + length + 1e-6f && made.Count < pieces) {
+                made.Add(Vector3.Lerp(path[i - 1], path[i], Math.Clamp((next - done) / length, 0f, 1f)));
+                next += each;
+            }
+            done += length;
+        }
+        made.Add(path[^1]);
+        return made;
+    }
+}

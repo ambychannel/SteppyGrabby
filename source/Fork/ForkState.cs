@@ -1,0 +1,232 @@
+using System;
+using System.Collections.Generic;
+using System.Numerics;
+using System.Text;
+using System.Text.Json;
+
+namespace GrabbySlappy;
+
+/// <summary>What this fork keeps in the settings (Settings.Fork).</summary>
+public sealed class ForkSettings {
+    public int FeetKey, BiteKey, ScratchKey, BendKey;       // held: the mouse is the feet's, the teeth's, the nails'; with the wheel: bent over. 0 = not set
+    public bool FeetStay = true;                            // a foot let go of stays where it was put
+    public float FootSpot = 0.6f;                           // which bit of the sole goes there: 0 the heel, 1 the ball of the foot
+    public float StompStrength = 1f;
+    public float BendTo = 80f, BendCurl = 0.3f, BendKnees = 0.12f, BendLookUp = 0.35f;
+    public float BreathDepth = 0.55f, BreathRate = 24f, BreathRecovery = 45f;
+    public bool BreathSound = true;
+    public bool MarksShown = true, MarksOnMe = true;
+    public float MarkMinutes = 10f, MarkStrength = 0.85f;
+    public Vector3 MarkColour = new(0.62f, 0.09f, 0.11f);
+    public float BiteOpen = 0.75f;
+    public List<string> BitePairs = new();                  // (the pairs who may bite without asking, by their code)
+    public List<string> Commands = new();                   // (your own command buttons: QuickKeys.cs)
+
+    /// <summary>Read from a file anyone can write in: everything back within what's possible.</summary>
+    internal ForkSettings Tidy() {
+        static float In(float v, float least, float most, float usual) => float.IsFinite(v) ? Math.Clamp(v, least, most) : usual;
+        FootSpot = In(FootSpot, 0, 1, 0.6f);
+        StompStrength = In(StompStrength, 0, 2, 1);
+        BendTo = In(BendTo, 5, 110, 80); BendCurl = In(BendCurl, 0, 1, 0.3f); BendKnees = In(BendKnees, 0, 1, 0.12f); BendLookUp = In(BendLookUp, 0, 1, 0.35f);
+        BreathDepth = In(BreathDepth, 0, 1, 0.55f); BreathRate = In(BreathRate, 6, 70, 24); BreathRecovery = In(BreathRecovery, 5, 180, 45);
+        MarkMinutes = In(MarkMinutes, 0.5f, 120, 10); MarkStrength = In(MarkStrength, 0.1f, 1, 0.85f);
+        MarkColour = new(In(MarkColour.X, 0, 1, 0.62f), In(MarkColour.Y, 0, 1, 0.09f), In(MarkColour.Z, 0, 1, 0.11f));
+        BiteOpen = In(BiteOpen, 0.2f, 1, 0.75f);
+        BitePairs ??= new(); Commands ??= new();
+        BitePairs.RemoveAll(string.IsNullOrWhiteSpace); Commands.RemoveAll(c => string.IsNullOrWhiteSpace(c) || !c.StartsWith('/'));
+        return this;
+    }
+}
+
+// What the fork adds to a body, yours and your pairs': the feet put somewhere, bent over, breathing, nails, marks. Posed in ForkBody.cs and
+// ForkFeet.cs. Sent as one thing of its own in the state ("sgx"): a client without the fork doesn't know it and leaves it be.
+public sealed partial class Plugin {
+    /// <summary>Where a foot is wanted. Who: whose skin (0: the floor, a wall - At and Normal, world).</summary>
+    private sealed record FootPlant(nint Who, int Vertex, Vector3 At, Vector3 Normal, float Yaw, float Press, float Spot);
+    /// <summary>The same as a pair says it. To: whose skin, by their character's hash (empty: the floor, Off from where the pair stands).</summary>
+    private sealed record FootSaid(string To, int Vertex, Vector3 Off, Vector3 Normal, float Yaw, float Press, float Spot);
+
+    private sealed class BodyExtras {
+        public float Over, Side, Twist, Curl = 0.3f, Knees, LookUp, Depth, Rate = 14f;
+        public readonly FootPlant?[] Feet = new FootPlant?[2];
+        public readonly FootSaid?[] Said = new FootSaid?[2];
+        public readonly double[] StompAt = { -100, -100 };          // (when each last started coming down: clock)
+        public readonly int[] Stomps = new int[2];                  // (how many: what's sent)
+        public double PickAt = -100;
+        public int Picks, Claws;                                    // (Claws: 1 the left hand's nails, 2 the right's)
+        public bool MarksOff, Heard;                                // (no marks on them; Heard: they have the fork)
+        public bool Any => Over != 0 || Side != 0 || Twist != 0 || Depth > 0 || Feet[0] != null || Feet[1] != null;
+        public void Still() { Over = Side = Twist = Depth = 0; Feet[0] = Feet[1] = null; Said[0] = Said[1] = null; Claws = 0; }
+    }
+
+    private readonly BodyExtras forkMine = new();
+    private ForkSettings Fork => mainConfig.Fork;
+
+    // ---------------------------------------------------------------- sent, received
+
+    private const int ForkMarksSent = 6;             // (your newest: how many go along)
+    private const double ForkMarkSentFor = 90;       // (s: long enough for everyone near to have heard of it)
+    private const string ForkStill = ",\"sgx\":{\"v\":1}";
+
+    private string ForkState() {
+        var m = forkMine;
+        // (nothing going on: said as it always is, not put together anew - it's asked for some 30 times a second)
+        if(!m.Any && m.Picks == 0 && m.Claws == 0 && m.Stomps[0] + m.Stomps[1] == 0 && Fork.MarksOnMe && forkMarks.Length == 0) return ForkStill;
+        var text = new StringBuilder(",\"sgx\":{\"v\":1");
+        if(m.Over != 0 || m.Side != 0 || m.Twist != 0 || m.Picks > 0)
+            text.Append(FormattableString.Invariant($",\"b\":[{m.Over:0.#},{m.Side:0.#},{m.Twist:0.#},{m.Curl:0.##},{m.Knees:0.##},{m.LookUp:0.##}]"));
+        if(m.Depth > 0.005f) text.Append(FormattableString.Invariant($",\"r\":[{m.Depth:0.##},{m.Rate:0.#}]"));
+        if(m.Picks > 0) text.Append(",\"p\":").Append(m.Picks);
+        if(m.Stomps[0] + m.Stomps[1] > 0) text.Append(",\"s\":[").Append(m.Stomps[0]).Append(',').Append(m.Stomps[1]).Append(']');
+        if(m.Claws != 0) text.Append(",\"c\":").Append(m.Claws);
+        if(!Fork.MarksOnMe) text.Append(",\"mo\":1");
+        var feet = 0;
+        var stands = SelfActor() is { } me && Root(me.Address, out var at, out _, out _) ? at : (Vector3?)null;
+        for(var side = 0; side < 2; side++) {
+            if(m.Feet[side] is not { } foot) continue;
+            string one;
+            if(foot.Who == 0) {
+                if(stands is not { } from) continue;
+                var off = foot.At - from;
+                one = FormattableString.Invariant($"[{side},\"\",{off.X:0.###},{off.Y:0.###},{off.Z:0.###},{foot.Normal.X:0.##},{foot.Normal.Y:0.##},{foot.Normal.Z:0.##},{foot.Yaw:0},{foot.Press:0.##},{foot.Spot:0.##}]");
+            } else {
+                if(IdentOf(foot.Who) is not { Length: > 0 } ident) continue;   // (an NPC: not theirs to see, as with grabs)
+                one = FormattableString.Invariant($"[{side},\"{ident}\",{foot.Vertex},{foot.Yaw:0},{foot.Press:0.##},{foot.Spot:0.##}]");
+            }
+            text.Append(feet++ == 0 ? ",\"f\":[" : ",").Append(one);
+        }
+        if(feet > 0) text.Append(']');
+        ForkMarksState(text);
+        return text.Append('}').ToString();
+    }
+
+    private void ReceiveFork(RemotePlayer remote, JsonElement d) {
+        var to = remote.Extras;
+        if(!d.TryGetProperty("sgx", out var x) || x.ValueKind != JsonValueKind.Object) { to.Still(); to.Heard = to.MarksOff = false; return; }
+        static float At(JsonElement list, int i, float least, float most, float otherwise = 0) =>
+            i < list.GetArrayLength() && list[i].ValueKind == JsonValueKind.Number && list[i].NumSingle(out var v) && float.IsFinite(v) ? Math.Clamp(v, least, most) : otherwise;
+        static bool List(JsonElement from, string name, int least, out JsonElement list) => from.TryGetProperty(name, out list) && list.ValueKind == JsonValueKind.Array && list.GetArrayLength() >= least;
+        var first = !to.Heard;
+        to.Heard = true;
+        if(List(x, "b", 6, out var b))
+            (to.Over, to.Side, to.Twist, to.Curl, to.Knees, to.LookUp) = (At(b, 0, -30, 110), At(b, 1, -45, 45), At(b, 2, -60, 60), At(b, 3, 0, 1, 0.3f), At(b, 4, 0, 1), At(b, 5, 0, 1));
+        else to.Over = to.Side = to.Twist = 0;
+        if(List(x, "r", 2, out var r)) (to.Depth, to.Rate) = (At(r, 0, 0, 1), At(r, 1, 6, 70, 14)); else to.Depth = 0;
+        var now = clock.Elapsed.TotalSeconds;
+        // (counted: one more than before is a new one. The first we hear of them: whatever they've done already is over)
+        var picks = Int(x, "p", 0);
+        if(!first && picks > to.Picks) to.PickAt = now;
+        to.Picks = picks;
+        for(var side = 0; side < 2; side++) {
+            var stomps = List(x, "s", 2, out var s) && s[side].ValueKind == JsonValueKind.Number && s[side].NumInt32(out var n) ? n : 0;
+            if(!first && stomps > to.Stomps[side] && now - to.StompAt[side] > 0.15) to.StompAt[side] = now;
+            to.Stomps[side] = stomps;
+        }
+        to.Claws = Int(x, "c", 0) & 3;
+        to.MarksOff = Int(x, "mo", 0) == 1;
+        FootSaid? left = null, right = null;
+        if(List(x, "f", 1, out var f)) foreach(var one in f.EnumerateArray()) {
+            if(one.ValueKind != JsonValueKind.Array || one.GetArrayLength() < 6 || !one[0].NumInt32(out var side) || side is not (0 or 1) || one[1].ValueKind != JsonValueKind.String) continue;
+            var ident = one[1].GetString() ?? string.Empty;
+            FootSaid? said = null;
+            if(ident.Length == 0 && one.GetArrayLength() >= 11)
+                said = new(ident, -1, new(At(one, 2, -3, 3), At(one, 3, -3, 3), At(one, 4, -3, 3)), BodyMath.Unit(new(At(one, 5, -1, 1), At(one, 6, -1, 1), At(one, 7, -1, 1)), Vector3.UnitY), At(one, 8, -180, 180), At(one, 9, 0, 1), At(one, 10, 0, 1));
+            else if(ident.Length is > 0 and <= 96 && one[2].NumInt32(out var vertex) && vertex is >= 0 and < 1000000)
+                said = new(ident, vertex, default, Vector3.UnitY, At(one, 3, -180, 180), At(one, 4, 0, 1), At(one, 5, 0, 1));
+            if(side == 0) left = said; else right = said;
+        }
+        // (the same as before: the same one kept - a new one is a new place, glided to)
+        if(left != to.Said[0]) { to.Said[0] = left; to.Feet[0] = null; }
+        if(right != to.Said[1]) { to.Said[1] = right; to.Feet[1] = null; }
+        ReceiveForkMarks(remote, x);
+    }
+
+    // ---------------------------------------------------------------- who may
+
+    // (never on these: the fork's feet, teeth and nails stay off them)
+    private static readonly string[] ForkNotOn = { "iv_ochinko", "iv_funyachin", "iv_kintama", "iv_tama", "iv_kougan", "iv_omanko", "iv_inshin", "iv_kuritto", "iv_koumon" };
+
+    /// <summary>A foot, a bite or nails may go on this one from you: as a grab may - pairs who take your touch, NPCs, your own copies.
+    /// No Lalafell or child, whoever's side, nobody passed out.</summary>
+    private bool ForkMay(nint who) {
+        if(who == 0 || !ObjectAlive(who) || HiddenForClone(who) || IsMinion(who) || LalaGuard(who) || PassedOut(who)) return false;
+        if(SelfActor() is { } me && me.Address == who) return true;
+        if(TouchRefused(who)) return false;
+        return !IsPlayer(who) || LocalOne(who) || StrangersTest || Client.IsGPosing || IsPair(who);
+    }
+
+    private bool ForkSkinOk(nint who, int vertex) {
+        if(!skins.TryGetValue(who, out var cloud) || !cloud.Done || (uint)vertex >= cloud.Vertices.Count) return false;
+        return ForkSkinOk(cloud, cloud.Vertices[vertex]);
+    }
+
+    private static bool ForkSkinOk(SkinCloud cloud, SkinVertex v) {
+        if(v.Kind is ZoneKind.Penis or ZoneKind.Balls) return false;
+        for(var k = 0; k < v.Bones.Length && k < v.Weights.Length; k++) {
+            if(v.Weights[k] < 0.15f || (uint)v.Bones[k] >= cloud.BoneNames.Count) continue;
+            foreach(var name in ForkNotOn) if(cloud.BoneNames[v.Bones[k]].Contains(name, StringComparison.Ordinal)) return false;
+        }
+        return true;
+    }
+
+    /// <summary>What a pair does to someone, on your screen: on you only if you take their touch, on another pair only if that one takes theirs.</summary>
+    private bool ForkTheirsMay(RemotePlayer remote, nint whom) {
+        if(whom == 0 || remote.Owner == 0 || !ObjectAlive(whom) || LalaGuard(whom) || DrawnLalafell(remote.Owner) || PassedOut(whom)) return false;
+        if(Objects.LocalPlayer is { } self && self.Address == whom) return PairTouchAllowed(remote.Uid);
+        if(whom == remote.Owner) return true;
+        return RemoteFor(whom) is { } other && IdentOf(remote.Owner) is { Length: > 0 } from && !other.Refuses(from);
+    }
+
+    // ---------------------------------------------------------------- every frame (UI)
+
+    private bool forkWasGposing;
+
+    private void UpdateFork() {
+        if(Objects.LocalPlayer is not { } self) { ForkStop(true); return; }
+        if(forkWasGposing != Client.IsGPosing) { forkWasGposing = Client.IsGPosing; ForkFeetOff(); }   // (another actor altogether: the feet stay with the one going)
+        if(InPvPMatch) { ForkStop(true); return; }
+        UpdateQuickLatches();
+        UpdateForkBend();
+        UpdateForkBreath();
+        UpdateForkFeet();
+        UpdateForkScratch();
+        UpdateForkMarks();
+        foreach(var remote in remotes.Values) {
+            if(remote.Owner == 0) continue;
+            for(var side = 0; side < 2; side++) {
+                if(remote.Extras.Said[side] is not { } said) { remote.Extras.Feet[side] = null; continue; }
+                var had = remote.Extras.Feet[side];
+                if(said.To.Length == 0) {
+                    if(had == null && Root(remote.Owner, out var from, out _, out _)) remote.Extras.Feet[side] = new(0, -1, from + said.Off, said.Normal, said.Yaw, said.Press, said.Spot);
+                    continue;
+                }
+                var whom = said.To == MyIdent() ? self.Address : byIdent.TryGetValue(said.To, out var found) ? found : 0;
+                if(whom == remote.Owner || !ForkTheirsMay(remote, whom) || !ForkSkinOk(whom, said.Vertex)) { remote.Extras.Feet[side] = null; continue; }
+                if(had?.Who != whom) remote.Extras.Feet[side] = new(whom, said.Vertex, default, Vector3.UnitY, said.Yaw, said.Press, said.Spot);
+            }
+        }
+    }
+
+    /// <summary>Let go of everything (all: the plugin off, logged out): the feet down, upright again. Breathing goes on unless it's all.</summary>
+    private void ForkStop(bool all) {
+        ForkFeetOff();
+        forkMine.Over = forkMine.Side = forkMine.Twist = 0;
+        if(!all) return;
+        forkMine.Depth = 0;
+        forkBreathing = false; forkCatchAt = -1;
+        forkMouse = ForkMouse.Hands;
+        quickLatched.Clear();
+    }
+
+    /// <summary>(The bone update) one of the fork's steps: failing, it's the fork that stops - not everything else with it.</summary>
+    private void ForkStep(string name, Action step) {
+        if(forkBroken.Contains(name)) return;
+        try { step(); }
+        catch(Exception ex) {
+            forkBroken.Add(name);
+            Log.Error(ex, $"Steppy & Grabby: {name} failed, and is off until the plugin's loaded again.");
+        }
+    }
+    private readonly HashSet<string> forkBroken = new();
+    private Action? forkBodiesStep, forkFeetStep, forkClawsStep, forkJawsStep, forkMarksStep;   // (made once: Plugin.cs)
+}
