@@ -130,6 +130,8 @@ public sealed partial class Plugin {
         l.MimicAnim = w.FaceToFace ? (ushort)0 : w.Anim;
         var face = l.MimicAnim != 0 && !float.IsNaN(w.DrawnFacing) ? w.DrawnFacing : w.Facing;
         if(w.FaceToFace && !isLeader && !float.IsNaN(face)) face = WrapAngle(face + MathF.PI);
+        // (walked along by a grab: as they face against whoever has them, their own way of walking - Fork/ForkGrabWalk.cs)
+        if(!float.IsNaN(w.Turned) && !isLeader && !float.IsNaN(w.Facing)) (face, l.MimicAnim) = (WrapAngle(w.Facing + w.Turned), 0);
         if(!float.IsNaN(face)) {
             var turn = WrapAngle(face - l.Facing);
             l.Facing = MathF.Abs(turn) > 2.5f ? face : WrapAngle(l.Facing + turn * (1 - MathF.Exp(-dt * 12)));

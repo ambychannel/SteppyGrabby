@@ -91,7 +91,7 @@ public sealed partial class Plugin {
         ReadOnlySpan<int> all = [config.Key, config.GroupKey, config.HandLockKey, config.UpDownMirrorKey, config.HoldHandsKey, config.LetGoKey, config.UndressKey,
                           config.KissKey, config.LipKissKey, config.CrouchKey, config.LeftHandKey, config.RightHandKey, config.SlideKey, config.CarryKey, config.LeashKey, config.HugKey, config.PhoneAimKey, config.ToysStopKey,
                           config.ClimaxKey, config.CumKey, config.CumAimKey, config.MilkKey, config.TailDragKey, config.ToyMotionKey,
-                          Fork.FeetKey, Fork.BiteKey, Fork.ScratchKey, Fork.BendKey, Fork.GrabKey, Fork.PickKey];
+                          Fork.FeetKey, Fork.BiteKey, Fork.ScratchKey, Fork.BendKey, Fork.GrabKey, Fork.PickKey, Fork.LockKey];
         Span<int> set = stackalloc int[all.Length];
         var n = 0;
         foreach(var one in all) if(one != 0 && !set[..n].Contains(one)) set[n++] = one;

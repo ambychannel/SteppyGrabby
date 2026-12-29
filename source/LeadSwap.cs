@@ -71,8 +71,8 @@ public sealed partial class Plugin {
     /// whoever pressed last leads, as hand in hand): 1 you drag them, -1 they drag you, 0 neither.</summary>
     private int TailLead(RemotePlayer remote) {
         if(remote.Owner == 0 || Objects.LocalPlayer is not { } self || IHoldHandOf(remote.Owner) || HoldsMyHandOnly(remote, self.Address)) return 0;
-        var mine = MyTailDragOn(remote.Owner) != null;
-        var theirs = DragsMyTail(remote, self.Address);
+        var mine = MyTailDragOn(remote.Owner) != null || MyGrabLeadOn(remote.Owner) != null && GrabWalkTakes(remote);   // (or walked along by a grab: the same - Fork/ForkGrabWalk.cs)
+        var theirs = DragsMyTail(remote, self.Address) || GrabWalksMe(remote);
         return mine == theirs ? 0 : mine ? 1 : -1;
     }
 

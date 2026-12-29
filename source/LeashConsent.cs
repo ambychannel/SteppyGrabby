@@ -67,7 +67,7 @@ public sealed partial class Plugin {
         var any = false;
         var self = Objects.LocalPlayer?.Address ?? 0;
         foreach(var remote in remotes.Values) {
-            var onMe = false;
+            var onMe = GrabWalksMe(remote);
             foreach(var line in remote.LeashLines) if(self != 0 && line.Actor == self) onMe = true;
             if(!onMe && !leashOnce.Contains(remote.Uid) && !balloonOnce.Contains(remote.Uid)) continue;
             any |= onMe;
@@ -107,6 +107,7 @@ public sealed partial class Plugin {
     private bool WalkAgreed(RemotePlayer remote) {
         if(HandsAgreed(remote)) return true;
         if(ICarry(remote) || CarriesMe(remote)) return true;   // (carrying: said yes to - Carry.cs)
+        if(GrabWalkAgreed(remote)) return true;                 // (walked along by a grab: on the leash's yes - Fork/ForkGrabWalk.cs)
         if(TailDragAgreed(remote)) return true;                 // (dragged by the tail: said yes to as carrying is - TailDrag.cs)
         if(remote.Owner == 0 || Objects.LocalPlayer is not { } self) return false;
         foreach(var line in remote.LeashLines) if(line.Actor == self.Address) return true;   // (only there once you accepted)
@@ -185,6 +186,8 @@ public sealed partial class Plugin {
                     (w.Balloon ? balloonOnAt : leashOnAt)[remote.Uid] = now;
                     open |= !IAcceptLeash(remote.Uid, w);
                 }
+            // (a pair's grab, to walk you along: on the same yes - Fork/ForkGrabWalk.cs)
+            if(remote.Owner != 0 && GrabsMeAlong(remote, self.Address)) { leashOnAt[remote.Uid] = now; open |= GrabWalkAsks(remote, self.Address); }
             // (accepted once: over once it's been off a couple of seconds)
             if(leashOnce.Contains(remote.Uid) && (!leashOnAt.TryGetValue(remote.Uid, out var on) || (now - on).TotalSeconds > 2))
                 leashOnce.Remove(remote.Uid);
@@ -204,9 +207,10 @@ public sealed partial class Plugin {
     private void DrawLeashPrompt(string mine) {
         if(!remotes.TryGetValue(leashAsking, out var remote) || remote.Owner == 0) return;
         var name = NameOf(remote.Owner);
-        if(remote.WantedLeashes.FirstOrDefault(w => w.To == mine && !IAcceptLeash(remote.Uid, w)) is not { } asked) return;
-        var what = LeashTypeName(asked.Skin).ToLowerInvariant();
-        var balloon = asked.Balloon;   // (a balloon: asked as carrying is - Carry's tick, Carry's auto-deny)
+        var asked = remote.WantedLeashes.FirstOrDefault(w => w.To == mine && !IAcceptLeash(remote.Uid, w));
+        if(asked == null && !GrabWalkAsks(remote, Objects.LocalPlayer?.Address ?? 0)) return;
+        var what = asked == null ? string.Empty : LeashTypeName(asked.Skin).ToLowerInvariant();
+        var balloon = asked is { Balloon: true };   // (a balloon: asked as carrying is - Carry's tick, Carry's auto-deny)
         if(balloon ? config.AutoDenyCarry && !config.DefCarryOk : config.AutoDenyLeash && !config.DefLeashOk) {
             leashDenied[leashAsking] = DateTime.UtcNow.AddSeconds(15);
             if(LoggingOn) Log.Warning($"[leash] {name}: denied (auto)");
@@ -214,9 +218,9 @@ public sealed partial class Plugin {
             return;
         }
         var message = balloon ? "wants to make you their balloon - floating above their hand on a string, walked along after them."
-            : $"wants to put you on their {what} - on it they walk your character.";
+            : asked == null ? "has hold of you and wants to walk you along - they walk your character." : $"wants to put you on their {what} - on it they walk your character.";
         var answer = ConsentPrompt("leash", remote, name, message);
-        if(answer != ConsentChoice.Pending && LeashLewd(asked) && answer != ConsentChoice.Deny) { if(answer == ConsentChoice.Always) LewdAlways(leashAsking, name); else lewdOnce.Add(leashAsking); }
+        if(answer != ConsentChoice.Pending && asked != null && LeashLewd(asked) && answer != ConsentChoice.Deny) { if(answer == ConsentChoice.Always) LewdAlways(leashAsking, name); else lewdOnce.Add(leashAsking); }
         if(answer == ConsentChoice.Always) {
             // (a pair: its Leash tick; an auto pair: theirs - in the Auto-Pairs list)
             if(config.SyncPairs.FirstOrDefault(p => p.Uid == leashAsking) is { } pair) { if(balloon) pair.CarryOk = true; else pair.LeashOk = true; }

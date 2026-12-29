@@ -28,7 +28,7 @@ public sealed partial class Plugin {
         foreach(var (who, l) in led) {
             if(l.Releasing || l.External) continue;
             if(grace) { l.StuckFor = 0; continue; }
-            if(!IHoldHandOf(who) && !l.ByTail) { l.StuckFor = 0; continue; }   // (it's their hand holding yours: theirs to let go of - dragged by the tail: yours)
+            if(!IHoldHandOf(who) && !l.ByTail && !l.ByGrab) { l.StuckFor = 0; continue; }   // (it's their hand holding yours: theirs to let go of - dragged by the tail: yours)
             var copy = CloneOf(who);
             var real = copy is { Pair: true, Original: not 0 } c ? c.Original : who;
             if(!IsPair(real) || copy is { Pair: false }) continue;
@@ -46,6 +46,7 @@ public sealed partial class Plugin {
             var copy = CloneOf(who);
             var real = copy is { Pair: true, Original: not 0 } c ? c.Original : who;
             var retake = new Retake { Real = real, Ident = IdentOf(real), At = DateTime.UtcNow };
+            foreach(var h in handsOwn) if(h is { Releasing: false, Pull: not null } && h.Actor == who) { h.Pull = null; h.Releasing = true; }   // (walked along by a grab: Fork/ForkGrabWalk.cs)
             foreach(var h in hands)
                 if(h is { Releasing: false } && h.Actor == who && (ZoneDef.All[h.Zone].Kind == ZoneKind.Hand || (ZoneDef.All[h.Zone].Kind == ZoneKind.Tail && h.TailDrag))) {
                     retake.Holds.Add((h.Side, h.Zone));   // (dragged by the tail: that hand lets go of it too - TailDrag.cs)

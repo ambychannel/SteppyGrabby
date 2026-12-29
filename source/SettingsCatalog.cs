@@ -145,6 +145,7 @@ public sealed partial class Plugin {
             Binding(7,"Body","UndressKey","Undress","Use while grabbing clothing.",c=>ref c.UndressKey),
             Binding(29,"Body","GrabKey","Grab and move","Hold and drag: what your hand takes hold of comes along.",c=>ref c.Fork.GrabKey),
             Binding(30,"Body","PickKey","Only them","The mouse goes through your own body. Again: anyone.",c=>ref c.Fork.PickKey),
+            Binding(31,"Body","LockKey","Lock in place","Whoever you hold - or your target, or you - stays as they're put. Again: unlocked.",c=>ref c.Fork.LockKey),
             Binding(25,"Body","FeetKey","Feet","Hold and click to place a foot. A quick click stomps.",c=>ref c.Fork.FeetKey),
             Binding(26,"Body","BiteKey","Bite","Hold and click to bite.",c=>ref c.Fork.BiteKey),
             Binding(27,"Body","ScratchKey","Scratch","As the grab key, with your nails out.",c=>ref c.Fork.ScratchKey),

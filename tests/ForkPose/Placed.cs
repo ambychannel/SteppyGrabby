@@ -24,6 +24,8 @@ unsafe sealed partial class Tests {
         Reaches();
         Exact();
         Grabs();
+        if(P.GetMethod("ForkLockedToo", All) != null) { Locks(); Prints(); }
+        if(P.GetMethod("GrabWalkTakes", All) != null) Walked();
         Moved();
         Nails();
         Sent();

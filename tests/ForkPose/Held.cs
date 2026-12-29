@@ -115,9 +115,17 @@ unsafe sealed partial class Tests {
         game->GameObject.DrawObject = (DrawObject*)draw;
         one.Address = (nint)game;
         var type = P.GetProperty("Objects", All)!.PropertyType.Assembly.GetType("Dalamud.Game.ClientState.Objects.SubKinds.IPlayerCharacter")!;
-        one.Object = Stand_in(type, ("get_Address", _ => one.Address), ("get_ObjectIndex", _ => (ushort)index), ("get_Position", _ => at), ("get_EntityId", _ => (uint)(index + 1)), ("get_IsDead", _ => false));
+        one.Object = Stand_in(type, ("get_Address", _ => one.Address), ("get_ObjectIndex", _ => (ushort)index), ("get_Position", _ => at), ("get_EntityId", _ => (uint)(index + 1)), ("get_IsDead", _ => false), ("get_Name", _ => Called(type.Assembly, "Someone " + index)));
         one.Cloud = SkinMade();
         return one;
+    }
+
+    private static object Called(Assembly dalamud, string name) {
+        var text = dalamud.GetType("Dalamud.Game.Text.SeStringHandling.SeString")!;
+        var part = dalamud.GetType("Dalamud.Game.Text.SeStringHandling.Payloads.TextPayload")!;
+        var parts = Array.CreateInstance(dalamud.GetType("Dalamud.Game.Text.SeStringHandling.Payload")!, 1);
+        parts.SetValue(Activator.CreateInstance(part, name), 0);
+        return Activator.CreateInstance(text, parts)!;
     }
 
     private void Game() {
@@ -128,6 +136,7 @@ unsafe sealed partial class Tests {
         settings = Activator.CreateInstance(Its("Settings")!)!;
         Set(me, "mainConfig", settings);
         fork = Get(settings, "Fork");
+        if(Its("ForkSettings")?.GetField("ArmStretch", All) != null) Set(fork, "ArmStretch", .5f);   // (these look at arms that may get longer: it comes with them off)
         body = Make("Body");
     }
 

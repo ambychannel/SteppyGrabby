@@ -37,7 +37,7 @@ public sealed partial class Plugin {
         } catch(Exception ex) { Log.Warning($"[fork] Slappy & Grabby's settings couldn't be taken over: {ex.Message}"); return null; }
     }
 
-    /// <summary>/slappy (or /steppy) moves, feet, bite, scratch, hands, stomp [left|right], bend [degrees], pick up, breathe [a minute], catch breath, marks clear.</summary>
+    /// <summary>/slappy (or /steppy) moves, feet, bite, scratch, hands, stomp [left|right], bend [degrees], pick up, breathe [a minute], catch breath, marks clear, stay [me].</summary>
     private bool ForkCommand(string arg) {
         var words = arg.ToLowerInvariant().Split(' ', StringSplitOptions.RemoveEmptyEntries);
         if(words.Length == 0) return false;
@@ -48,7 +48,15 @@ public sealed partial class Plugin {
             case "feet": if(rest is "down" or "off") ForkFeetOff(); else { ForkMode(ForkMouse.Feet); ForkModeSaid(); } return true;
             case "bite": ForkMode(ForkMouse.Bite); ForkModeSaid(); return true;
             case "scratch": ForkMode(ForkMouse.Scratch); ForkModeSaid(); return true;
+            case "grab" when rest == "walk":
+                Fork.GrabWalks = !Fork.GrabWalks;
+                Save();
+                Say(Fork.GrabWalks ? "[Steppy & Grabby] whoever you grab walks along with you." : "[Steppy & Grabby] a grab only bends them.");
+                return true;
             case "grab": if(rest is "off" or "stop") ForkPullsOff(); else { ForkMode(ForkMouse.Grab); ForkModeSaid(); } return true;
+            case "stay":
+                ForkLockToggle(rest is "me" ? SelfActor()?.Address ?? 0 : ForkLockThem());
+                return true;
             case "hands": forkMouse = ForkMouse.Hands; ForkModeSaid(); return true;
             case "stomp": ForkStompHere(rest is "left" or "l" ? 0 : 1); return true;
             case "bend": if(number is { } degrees) { ForkBendShape(); forkMine.Over = Math.Clamp(degrees, -30f, 110f); } else ForkBendToggle(); return true;
@@ -62,7 +70,7 @@ public sealed partial class Plugin {
 
     private void ForkModeSaid() => Say("[Steppy & Grabby] " + forkMouse switch {
         ForkMouse.Feet => $"feet: hold {ComboLabel(config.Key)} - left button left foot, right button right foot. Hold to place, click to stomp. /slappy feet again: hands.",
-        ForkMouse.Bite => $"teeth: hold {ComboLabel(config.Key)} and click where to bite. /slappy bite again: hands.",
+        ForkMouse.Bite => $"teeth: hold {ComboLabel(config.Key)} and click where to bite - keep hold and draw the mouse down to bite harder. /slappy bite again: hands.",
         ForkMouse.Grab => $"grab: hold {ComboLabel(config.Key)}, take hold of someone and drag - they come along. Let go of the button to keep hold, click to let go. /slappy grab again: hands.",
         ForkMouse.Scratch => $"nails: hold {ComboLabel(config.Key)}, put a hand on skin and slide it. /slappy scratch again: hands.",
         _ => "the grab key is your hands' again.",

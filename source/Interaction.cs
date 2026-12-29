@@ -917,6 +917,7 @@ public sealed partial class Plugin {
         if(!TargetFor(hold.Actor, hold.Zone, out var t)) {
             var there = hold.IntendedPalm != Vector3.Zero ? hold.IntendedPalm : hold.SurfaceWorld;
             SlapFlesh(hold.Actor, ZoneDef.All[hold.Zone].Kind, hold.ClickedCloud, hold.ClickedVertex, there, SlapCameFrom(hold, there), hold.OutwardWorld);
+            ForkSlapped(remote, hold.Actor, ZoneDef.All[hold.Zone].Kind, hold.ClickedCloud, hold.ClickedVertex, there, hold.OutwardWorld);
             RemoteSlapHeard(remote, hold, there);
             return;
         }
@@ -929,6 +930,7 @@ public sealed partial class Plugin {
         if(!hold.SlapGroup && partner >= 0 && config.ZoneOn(ZoneDef.All[partner].Kind))
             GrabRules.Slap(SpringFor(BodyFor(t.Actor), partner), t.SlapWay != Vector3.Zero ? -t.Outward : into, t.Outward, t.SpinAxis, t.Size, Strength * 0.35f * HandSlapBoost, random);
         SlapFlesh(t.Actor, ZoneDef.All[t.Zone].Kind, null, -1, t.Centre, SlapCameFrom(hold, t.Centre), hold.OutwardWorld);
+        ForkSlapped(remote, t, hold.ClickedCloud is { } at && skins.TryGetValue(t.Actor, out var now) && at == now ? hold.ClickedVertex : -1);
         RemoteSlapHeard(remote, hold, t.Centre);
     }
 
@@ -1016,6 +1018,8 @@ public sealed partial class Plugin {
             if(config.ShowCircles && one.Pixels > 0f) slapRings.Add((one.Screen, one.Pixels, now));
         }
         SlapSound(t.Centre);
+        ForkSlapped(null, t, -1);
+        ForkSlapped(null, both, -1);
     }
 
     /// <summary>A slap: into the body from the camera's side (the cheek next to it feels it too, a bit).</summary>
@@ -1032,6 +1036,7 @@ public sealed partial class Plugin {
         if(config.ShowCircles && t.Pixels > 0f) slapRings.Add((t.Screen, t.Pixels, now));
         SlapFlesh(t.Actor, ZoneDef.All[t.Zone].Kind, skins.TryGetValue(t.Actor, out var skin) && skin.Done ? skin : null, vertex, t.Centre, SelfActor() is { } slapper ? slapper.Position + Vector3.UnitY * 1.2f : t.Centre + Vector3.Transform(t.Outward, t.RootRotation), Vector3.Transform(t.Outward, t.RootRotation), boost);
         SlapSound(t.Centre);
+        ForkSlapped(null, t, vertex);
     }
 
     /// <summary>A slap's sound, there: one of the takes at random (none there yet: nothing).</summary>

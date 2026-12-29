@@ -155,6 +155,44 @@ Horns.Run(Is);
 // what's under the mouse, arms that get longer
 Looks.Run(Is, random);
 
+// what's left on skin: slaps, lips, teeth
+{
+    Near(BodyMath.SlapHeat(8, BodyMath.SlapCools), 4, 1e-4f, "half of it gone"); Is(BodyMath.SlapRed(4, 6) == 0 && BodyMath.SlapRed(16, 6) > .999f, "not red at first, as red as it gets later");
+    for(var h = 0f; h < 40; h += .5f) Is(BodyMath.SlapRed(h + .5f, 6) >= BodyMath.SlapRed(h, 6), "more slaps, no less red");
+    // (slapped once every two seconds, it gets there; once every half minute, never)
+    float quick = 0, slow = 0; for(var i = 0; i < 60; i++) { quick = BodyMath.SlapHeat(quick, 2) + 1; slow = BodyMath.SlapHeat(slow, 30) + 1; }
+    Is(BodyMath.SlapRed(quick, 6) > .99f && BodyMath.SlapRed(slow, 6) == 0, $"close together or not: {quick}, {slow}");
+    foreach(var (at, size, strong) in BodyMath.RedPatch()) Is(at.Length() < BodyMath.RedWide && size > 0 && strong is > 0 and <= 1, "the red patch");
+    var lips = BodyMath.LipPrint(); Is(lips.Count is > 60 and < 110, $"lips: {lips.Count} dabs");
+    foreach(var (at, size, strong) in lips) Is(MathF.Abs(at.X) < .024f && MathF.Abs(at.Y) < .013f && strong is > 0 and <= 1, "lips as big as lips");
+    Is(BodyMath.Bleeds(.6f, .65f) == 0 && BodyMath.Bleeds(1, 1) == 0 && BodyMath.Bleeds(.66f, .65f) > .2f && BodyMath.Bleeds(1, .65f) > .99f, "blood past what the skin takes, never at 100%");
+    Is(BodyMath.BiteHard(-3) is > .2f and < .25f && BodyMath.BiteHard(9) == 1, "how hard teeth press"); Is(BodyMath.BiteHard(0) < .25f, "a nip never bleeds, however thin the skin's set");
+    Is(BodyMath.Trickled(0, .5f) == 0 && BodyMath.Trickled(60, .5f) > .99f, "it runs, and stops");
+    if(Environment.GetEnvironmentVariable("DABS") is { } file) {
+        using var to = new System.IO.StreamWriter(file);
+        foreach(var (at, size, strong) in BodyMath.RedPatch()) to.WriteLine(FormattableString.Invariant($"red {at.X} {at.Y} {size} {strong}"));
+        foreach(var (at, size, strong) in lips) to.WriteLine(FormattableString.Invariant($"lips {at.X} {at.Y} {size} {strong}"));
+        foreach(var (at, size) in BodyMath.BiteDents()) to.WriteLine(FormattableString.Invariant($"bite {at.X} {at.Y} {size} 1"));
+    }
+}
+
+// walked along by a grab: in step, turned round with, stood still when there
+{
+    Is(BodyMath.GrabSpot(new(0, 0, .6f), new(.1f, .3f, 0), .15f, 2.2f) == new Vector3(0, 0, .6f), "pulled a little: they bend, nobody steps");
+    At(BodyMath.GrabSpot(new(0, 0, .6f), new(.4f, -.2f, 0), .15f, 2.2f), new(.25f, 0, .6f), 1e-5f, "pulled further: they step after it"); Near(BodyMath.GrabSpot(new(0, 0, .6f), new(9, 0, 0), .15f, 2.2f).Length(), 2.2f, 1e-4f, "no further off than that");
+    foreach(var fps in new[] { 30, 60, 144 }) {
+        var dt = 1f / fps; Vector3 at = new(0, 0, .6f), me = default; var goes = false; float worst = 0, jump = 0; var yaw = 0f;
+        for(var i = 0; i < fps * 12; i++) {
+            var t = i * dt; var speed = t is > 1 and < 6 ? 2.4f : 0; if(t is > 3 and < 4 || t is > 8 and < 9) yaw += MathF.PI / 2 * dt;
+            var step = Vector3.Transform(Vector3.UnitZ, Quaternion.CreateFromAxisAngle(Vector3.UnitY, yaw)) * speed * dt; me += step;
+            var spot = me + Vector3.Transform(new Vector3(0, 0, .6f), Quaternion.CreateFromAxisAngle(Vector3.UnitY, yaw)); var was = at;
+            (at, goes) = BodyMath.InStep(at, spot, step, speed, goes, dt); worst = MathF.Max(worst, Vector3.Distance(at, spot)); jump = MathF.Max(jump, Vector3.Distance(at, was) / dt);
+            if(t is > 2.5f and < 3) Is(Vector3.Distance(at, spot) < .075f, "walking straight: in step"); if(t > 11) Is(at == was, "stood still once there");
+        }
+        Is(worst < .25f && jump < 5.5f, $"turned with, {fps} a second: {worst:0.00} m behind at most, {jump:0.0} m/s");
+    }
+}
+
 // a body that's pulled about
 Pulls.Run(Is, random);
 

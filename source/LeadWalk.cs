@@ -101,6 +101,10 @@ public sealed partial class Plugin {
         public bool ByTail;                 // dragged by the tail (TailDrag.cs): along behind you by it, walking backwards
         public float TailKeep;              // (...this far from you - where their tail's taut to your hand, your arm out easily)
         public bool TailPulled;             // (...being pulled along now - kept on till you stop, like the leash's)
+        public bool ByGrab, GrabGoes;       // walked along by a grab (Fork/ForkGrabWalk.cs): in step, where they were against you - and as they faced
+        public object? GrabOf;
+        public Vector3 GrabSpot, GrabFrom;
+        public float GrabTurn;
         public float YankPull;              // (yanked on your leash: how much further they're pulled toward you)            // (on your leash: being pulled along now - kept on till you stop, no flicker)
         public int SpeedSlot;
         public float SwimDrop;              // swimming with you: drawn this much lower (as the game draws you lower), eased
@@ -214,6 +218,8 @@ public sealed partial class Plugin {
         // nobody's dragged)
         foreach(var h in hands)
             if(TailLeadHold(h, self.Address) && !(RemoteFor(h!.Actor) is { } tailPair && DragsMyTail(tailPair, self.Address))) holding.Add(h.Actor);
+        foreach(var h in handsOwn)
+            if(GrabLeadHold(h, self.Address) && (RemoteFor(h!.Actor) is not { } grabPair ? !IsPlayer(h.Actor) || LocalOne(h.Actor) : GrabWalkTakes(grabPair) && !GrabsMeAlong(grabPair, self.Address))) holding.Add(LedKey(h.Actor));
         // (free mode: nobody on a leash is led - they go their own way, as you do)
         foreach(var line in leashLines) if(!FreeFor(line) && !IsCompanion(line.Actor)) holding.Add(LedKey(line.Actor));   // (a minion on the leash goes its own way)
         // (the pair you carry: at your feet, wherever you go - Carry.cs)
@@ -260,6 +266,8 @@ public sealed partial class Plugin {
             var tailHold = !onLeash && !carriedNow && exactKind < 0 && !IHoldHandOf(who) &&
                 !(RemoteFor(who) is { } tailRemote && (HoldsMyHandOnly(tailRemote, self.Address) || DragsMyTail(tailRemote, self.Address))) ? MyTailDragOn(who) : null;
             var byTail = tailHold != null;
+            var grabHold = !onLeash && !carriedNow && !byTail && exactKind < 0 && !IHoldHandOf(who) && !(RemoteFor(who) is { } grabRemote && HoldsMyHandOnly(grabRemote, self.Address)) ? MyGrabLeadOn(who) : null;
+            var byGrab = grabHold != null;
             var faceToFace = !onLeash && (carriedNow || (bothHeld && (exactKind >= 0 || moving || bothFaceNow.Contains(who) || (led.TryGetValue(who, out var already) && already.FaceToFace))));
             // an arm round each other (/slappy cpose - HoldPoses.cs): right at your side, standing too - no trailing, no
             // drag, no falling back and catching up (the walking sliders are for a hand held at arm's length)
@@ -278,9 +286,9 @@ public sealed partial class Plugin {
                 // face you)
                 // (an NPC still without its copy: taken in hand now - the copy made at once, not only once you walk off: till
                 // then it was the real one held, carried, on the leash, and the copy taking over later left it behind)
-                var copyNow = config.KeepNpcsInView && obj->ObjectKind != ObjectKind.Pc && !IsPair(who) && !IsPetKind(who) && CloneOf(who) == null && !cloneTried.Contains(who);
+                var copyNow = config.KeepNpcsInView && obj->ObjectKind != ObjectKind.Pc && !IsPair(who) && !IsPetKind(who) && CloneOf(who) == null && !cloneTried.Contains(who) && !byGrab;   // (a hand on their very skin: it'd have nothing to hold on the copy)
                 if(!copyNow && !moving && exactKind < 0 && !(onLeash && (LeashPlaceNowOn || LeashLineOf(who) is { Relocating: true })) && closer >= Horizontal(real - at).Length() - 0.05f &&
-                   (onLeash || byTail || carriedNow || (HoldNudgeFor(who, faceToFace) == Vector3.Zero && !HoldSwapping && !bothFaceNow.Contains(who)))) continue;
+                   !byGrab && (onLeash || byTail || carriedNow || (HoldNudgeFor(who, faceToFace) == Vector3.Zero && !HoldSwapping && !bothFaceNow.Contains(who)))) continue;
                 var startYaw = Quaternion.CreateFromAxisAngle(Vector3.UnitY, self.Rotation);
                 var startSide = Vector3.Dot(Horizontal(real - at), Vector3.Transform(Vector3.UnitX, startYaw)) >= 0 ? 1f : -1f;
                 led[who] = l = new LedOne {
@@ -301,12 +309,12 @@ public sealed partial class Plugin {
                 // (a pet drawn as a person: no copy - the real one held and placed by us, the game's own moving of it,
                 // after its owner, swallowed: both writing each frame, it shook on the spot)
                 if(IsHumanizedPet(who) && CloneOf(who) == null && HoldReal(who)) l.UsePosition = true;
-                else if(config.KeepNpcsInView && l.UsePosition && obj->ObjectKind != ObjectKind.Pc && !IsPetKind(who) && CloneOf(who) == null) StartClone(who);
+                else if(!byGrab && config.KeepNpcsInView && l.UsePosition && obj->ObjectKind != ObjectKind.Pc && !IsPetKind(who) && CloneOf(who) == null) StartClone(who);
                 // a synced pair: a copy of them walks with you on your screen (their mods on it too) - the real one, hidden,
                 // really walks along underneath (what everyone else sees)
                 // (or - real pairs - their real character, held on your screen and placed by us: no copy at all)
                 else if(config.RealPairs && obj->ObjectKind == ObjectKind.Pc && IsPair(who) && CloneOf(who) == null && HoldReal(who)) l.UsePosition = true;
-                else if(config.PairCopies && obj->ObjectKind == ObjectKind.Pc && IsPair(who) && CloneOf(who) == null) StartClone(who, true);
+                else if(!byGrab && config.PairCopies && obj->ObjectKind == ObjectKind.Pc && IsPair(who) && CloneOf(who) == null) StartClone(who, true);
                 // (test: another player who isn't synced - held and placed by us like a real pair, on your screen only)
                 // (never one of our own characters: nobody real under it to hold in place - held so, it only went back to where
                 // it stood when let go)
@@ -326,6 +334,8 @@ public sealed partial class Plugin {
             if(l.BaseApart <= 0) l.BaseApart = l.Apart;
             if(carriedNow) l.BaseApart = 0.75f;
             if(!byTail) { l.ByTail = false; l.TailPulled = false; }
+            if(grabHold != null) { GrabLedStep(l, grabHold, at, self.Rotation, dt); continue; }
+            l.ByGrab = false; l.GrabOf = null;
             if(tailHold != null) {
                 // dragged by the tail: they stay where they are - walking toward them, or round them, moves nobody; only once
                 // you're further off than the hold keeps them are they dragged along after you by it - round behind you, on

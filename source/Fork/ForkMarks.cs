@@ -11,7 +11,7 @@ using FFXIVClientStructs.Havok.Animation.Rig;
 
 namespace GrabbySlappy;
 
-// Biting: a kiss with the teeth. The same lean, the same reach, asked for apart from kisses - the mouth opens on the way in and shuts as it lands.
+// Biting: a kiss with the teeth. The same lean, the same reach, the same permission - the mouth opens on the way in and shuts as it lands.
 // Nails: a hand resting on skin, slid along it, its fingertips dug in. Both leave marks: dents or lines that go with the skin and fade.
 // Every nail leaves its own line, from where that fingertip really is - and only on bare skin: what's worn over it takes none.
 // The marks are drawn as the props' smoke is (RpSmoke.cs), small dabs lying flat on the skin - nothing of anyone's textures or models is touched.
@@ -19,12 +19,22 @@ namespace GrabbySlappy;
 public sealed partial class Plugin {
     // ---------------------------------------------------------------- the marks
 
-    private sealed record MarkPoint(OwnPoint Own, float Size);
+    private sealed record MarkPoint(OwnPoint Own, float Size, float Strong = 1f);
     private sealed class SkinMark {
         public nint Who;
         public string Ident = string.Empty, From = string.Empty;     // (whose skin; who left it - empty: you)
         public int Seq;
-        public bool Scratch;
+        public bool Scratch, Lips, Red;                              // (none of them: a bite)
+        public Vector3 Tint;                                         // (lips: the colour that came off them)
+        public float Hard = .4f;                                     // (a bite: how hard. Slapped: how red)
+        public bool Bled;                                            // (a bite that's gone through: since when, which way down is there, how much)
+        public double BledAt;
+        public float Bleeds;
+        public Vector3 Down;
+        public int BleedsRead = -1;
+        public Vector3? RestAt;                                      // (where on the skin at rest: found again there in another outfit, whose points have other numbers)
+        public int From0 = -1;                                       // (...the skin point there, of the reading Lines were made for)
+        public MarkPoint[][] Trickles = Array.Empty<MarkPoint[]>();
         public volatile int[] Path = Array.Empty<int>();                      // (skin points: a bite's one; an older version's scratch, from one end to the other)
         public volatile Vector3[][]? Nails;                          // (a scratch: each nail's line, places on the skin at rest)
         public string? Packed;                                       // (...as they're sent - null: not put together yet)
@@ -40,14 +50,17 @@ public sealed partial class Plugin {
     private const float ForkMarksWithin = 14f;
 
     private SkinMark ForkMark(nint who, bool scratch, int[] path, float turn, string from, int seq, Vector3[][]? nails = null) {
-        var mark = new SkinMark { Who = who, Ident = IdentOf(who), From = from, Seq = seq, Scratch = scratch, Path = path, Nails = nails, Turn = turn, At = clock.Elapsed.TotalSeconds };
+        return ForkMark(new SkinMark { Who = who, From = from, Seq = seq, Scratch = scratch, Path = path, Nails = nails, Turn = turn });
+    }
+    private SkinMark ForkMark(SkinMark mark) {
+        (mark.Ident, mark.At) = (IdentOf(mark.Who), clock.Elapsed.TotalSeconds);
         var all = new List<SkinMark>(forkMarks) { mark };
         if(all.Count > ForkMarksMost) all.RemoveRange(0, all.Count - ForkMarksMost);
         forkMarks = all.ToArray();
         return mark;
     }
 
-    internal void ForkMarksClear() => forkMarks = Array.Empty<SkinMark>();
+    internal void ForkMarksClear() { forkMarks = Array.Empty<SkinMark>(); slapSpots.Clear(); }
 
     /// <summary>Your teeth or nails leave something on this one: yourself, an NPC, a pair with the fork who hasn't turned it off.</summary>
     private bool ForkMarksOn(nint who) {
@@ -61,8 +74,9 @@ public sealed partial class Plugin {
         var sent = 0;
         for(var i = forkMarks.Length - 1; i >= 0 && sent < ForkMarksSent; i--) {
             var m = forkMarks[i];
-            if(m.From.Length > 0 || m.Ident.Length == 0 || m.Path.Length == 0 || now - m.At > ForkMarkSentFor) continue;
-            text.Append(sent++ == 0 ? ",\"m\":[" : ",").Append('[').Append(m.Seq).Append(",\"").Append(m.Ident).Append("\",").Append(m.Scratch ? 1 : 0).Append(',').Append((int)MathF.Round(m.Turn));
+            if(m.From.Length > 0 || m.Ident.Length == 0 || m.Path.Length == 0 || m.Lips || m.Red || now - m.At > ForkMarkSentFor) continue;
+            // (a bite: 100 and how hard. To an older version anything but 1 is just a bite)
+            text.Append(sent++ == 0 ? ",\"m\":[" : ",").Append('[').Append(m.Seq).Append(",\"").Append(m.Ident).Append("\",").Append(m.Scratch ? 1 : 100 + (int)MathF.Round(m.Hard * 100f)).Append(',').Append((int)MathF.Round(m.Turn));
             foreach(var v in m.Path) text.Append(',').Append(v);
             text.Append(']');
         }
@@ -77,6 +91,7 @@ public sealed partial class Plugin {
             text.Append(lines++ == 0 ? ",\"n\":[" : ",").Append('[').Append(m.Seq).Append(",\"").Append(m.Ident).Append("\",\"").Append(packed).Append("\"]");
         }
         if(lines > 0) text.Append(']');
+        ForkLipsState(text, now);
     }
 
     /// <summary>A mark a pair says they made: whose skin it's on, if it may be shown there.</summary>
@@ -86,7 +101,7 @@ public sealed partial class Plugin {
         var me = Objects.LocalPlayer?.Address ?? 0;
         whom = ident == MyIdent() ? me : byIdent.TryGetValue(ident, out var found) ? found : 0;
         if(!ForkTheirsMay(remote, whom)) return false;
-        if(whom == me && teeth && !BiteAccepted(remote.Uid)) return false;   // (teeth on you: only once you've said yes to them)
+        if(whom == me && teeth && !KissAccepted(remote.Uid)) return false;   // (a mouth on you: only one you take kisses from)
         if(whom == me ? !Fork.MarksOnMe : whom != remote.Owner && RemoteFor(whom) is not { Extras: { Heard: true, MarksOff: false } }) return false;
         if(remote.MarksGone.Count > 200) remote.MarksGone.Clear();
         remote.MarksGone.Add(seq);   // (had once: wiped off or faded, it doesn't come back while they still send it)
@@ -94,6 +109,7 @@ public sealed partial class Plugin {
     }
 
     private void ReceiveForkMarks(RemotePlayer remote, JsonElement x) {
+        ReceiveForkLips(remote, x);
         if(x.TryGetProperty("n", out var nails) && nails.ValueKind == JsonValueKind.Array) {
             var had = 0;
             foreach(var one in nails.EnumerateArray()) {
@@ -123,15 +139,19 @@ public sealed partial class Plugin {
             // (a scratch still being made: the same one, longer now)
             if(Array.Find(forkMarks, m => m.From == remote.Uid && m.Seq == seq) is { } had) {
                 if(had.Path.Length < path.Length) { had.Path = path; had.Read = -1; }
+                if(kind > 100) had.Hard = MathF.Max(had.Hard, Math.Clamp(kind - 100, 0, 100) / 100f);   // (and harder)
                 continue;
             }
-            if(path.Length > 0 && TakesForkMark(remote, ident, seq, kind != 1, out var whom)) ForkMark(whom, kind == 1, path, Math.Clamp(turn, -180, 180), remote.Uid, seq);
+            if(path.Length > 0 && TakesForkMark(remote, ident, seq, kind != 1, out var whom))
+                ForkMark(new SkinMark { Who = whom, From = remote.Uid, Seq = seq, Scratch = kind == 1, Path = path, Turn = Math.Clamp(turn, -180, 180), Hard = kind >= 100 ? Math.Clamp(kind - 100, 0, 100) / 100f : .4f });
         }
     }
 
     /// <summary>(UI, every frame) faded, or whose they were gone: away. The drawing's own things made ready.</summary>
     private void UpdateForkMarks() {
         while(forkBites.TryDequeue(out var bite)) ForkBit(bite);
+        UpdateForkBite();
+        UpdateForkPrints();
         if(forkMarks.Length == 0) return;
         ForkPictures();
         var now = clock.Elapsed.TotalSeconds;
@@ -298,15 +318,23 @@ public sealed partial class Plugin {
         if(mark.Nails is { } nails) return NailShape(nails, cloud);
         var verts = cloud.Vertices;
         var path = Array.FindAll(mark.Path, i => (uint)i < verts.Count);
+        if(!mark.Scratch) {
+            if(mark.RestAt is { } was) path = ForkNearest(cloud, was) is { } again && verts.IndexOf(again) is >= 0 and var there ? new[] { there } : Array.Empty<int>();
+            mark.From0 = path.Length > 0 ? path[0] : -1;
+        }
         if(path.Length == 0) return Array.Empty<MarkPoint[]>();
         if(!mark.Scratch) {
             var v = verts[path[0]];
+            mark.RestAt ??= v.Rest;
             var normal = BodyMath.Unit(v.RestNormal, Vector3.UnitZ);
             var up = BodyMath.Unit(Vector3.UnitY - normal * normal.Y, Vector3.UnitZ);
             var across = Vector3.Cross(up, normal);
             var turn = Quaternion.CreateFromAxisAngle(normal, mark.Turn * BodyMath.Deg);
             var dents = new List<MarkPoint>();
-            foreach(var (at, size) in BodyMath.BiteDents())
+            if(mark.Red || mark.Lips) {
+                foreach(var (at, size, strong) in mark.Red ? BodyMath.RedPatch() : BodyMath.LipPrint())
+                    if(MarkOn(cloud, v.Rest + Vector3.Transform(across * at.X + up * at.Y, turn), normal, size) is { } dab) dents.Add(dab with { Strong = strong });
+            } else foreach(var (at, size) in BodyMath.BiteDents())
                 if(MarkOn(cloud, v.Rest + Vector3.Transform(across * at.X + up * at.Y, turn), normal, size) is { } dent) dents.Add(dent);
             return new[] { dents.ToArray() };
         }
@@ -340,6 +368,7 @@ public sealed partial class Plugin {
 
     private unsafe void ApplyForkMarks() {
         ForkNailsNow();
+        ForkSlapsNow();
         var had = forkDabCount;
         forkDabCount = 0;
         var n = 0;
@@ -348,7 +377,6 @@ public sealed partial class Plugin {
             var right = BodyMath.Unit(new Vector3(view.M11, view.M21, view.M31), Vector3.UnitX);   // (the camera's, in the world)
             var up = BodyMath.Unit(new Vector3(view.M12, view.M22, view.M32), Vector3.UnitY);
             var now = clock.Elapsed.TotalSeconds;
-            var colour = EffectSprite.Colour(Fork.MarkColour);
             forkSkinsRead.Clear();
             for(var i = marks.Length - 1; i >= 0 && n < ForkDabsMost; i--) {   // (the newest first: they're the ones there's room for)
                 var m = marks[i];
@@ -358,13 +386,29 @@ public sealed partial class Plugin {
                 var pose = Pose(m.Who, out _);
                 if(pose == null || pose->ModelInSync == 0 || !Root(m.Who, out var at, out var turn, out var scale)) continue;
                 var strength = Fork.MarkStrength * BodyMath.MarkLeft((float)((now - m.At) / (Fork.MarkMinutes * 60)));
+                var body = BodyFor(m.Who);
+                // (whoever's skin it is: that one's blood)
+                var (blood, holds) = ForkBloodOf(m.Who);
+                var (colour, light) = Matte(m.Lips ? m.Tint : m.Red ? Vector3.Lerp(blood, Vector3.One, .12f) * 1.15f : blood);
+                var bigger = 1f;
+                if(m.Red) strength *= m.Hard * Fork.RedStrength * .17f;
+                else if(!m.Scratch && !m.Lips) {
+                    strength *= .62f + .42f * m.Hard;
+                    bigger = .84f + .40f * m.Hard;
+                    ForkBleeds(m, body, pose, cloud, holds, now);
+                }
                 // (some way off: every other piece - they're as small as a pixel there)
                 var step = m.Scratch && Vector3.DistanceSquared(at, camera) > 4.5f * 4.5f ? 2 : 1;
-                if(strength > .02f) foreach(var line in m.Lines) MarkLine(BodyFor(m.Who), pose, cloud, line, m.Scratch, at, turn, scale);
+                if(strength > .02f) foreach(var line in m.Lines) MarkLine(body, pose, cloud, line, m.Scratch, at, turn, scale, line.Length);
+                if(m.Bled && m.Bleeds > 0f && strength > .02f) {
+                    (colour, light, bigger, strength) = (EffectSprite.Colour(blood * .82f), .92f, 1f, MathF.Min(1f, strength * 1.35f));   // (wet: it shines)
+                    var down = BodyMath.Trickled((float)(now - m.BledAt), m.Bleeds);
+                    foreach(var line in m.Trickles) MarkLine(body, pose, cloud, line, true, at, turn, scale, 1 + (int)MathF.Ceiling((line.Length - 1) * down));
+                }
 
-                void MarkLine(Body body, hkaPose* posed, SkinCloud skin, MarkPoint[] line, bool joined, Vector3 rootAt, Quaternion rootTurn, Vector3 rootScale) {
+                void MarkLine(Body body, hkaPose* posed, SkinCloud skin, MarkPoint[] line, bool joined, Vector3 rootAt, Quaternion rootTurn, Vector3 rootScale, int shown) {
                     var before = (At: Vector3.Zero, Size: 0f, There: false);
-                    for(var d = 0; d < line.Length; d += step) {
+                    for(var d = 0; d < line.Length && d < shown; d += step) {
                         var dab = line[d];
                         if(n >= ForkDabsMost) return;
                         if(!OwnPointNow(body, posed, skin, dab.Own, out var model, out var facing)) { before.There = false; continue; }
@@ -374,14 +418,16 @@ public sealed partial class Plugin {
                         // (seen from the side they'd stand off the skin: thinner there, none from behind)
                         var seen = BodyMath.Smooth((Vector3.Dot(out_, toEye) - .06f) / .34f);
                         here += out_ * (.0018f * rootScale.Y);
-                        var size = dab.Size * rootScale.Y;
+                        var size = dab.Size * rootScale.Y * bigger;
                         if(seen > .02f && (!joined || before.There)) {
-                            var puff = new SmokePuff { At = here, Thick = strength * seen * .62f, Own = colour, Light = .92f, Hot = 5 };
+                            var puff = new SmokePuff { At = here, Thick = strength * dab.Strong * seen * .62f, Own = colour, Light = light, Hot = 5 };
                             // (flat on the skin, as it's seen from here: EffectVS turns its picture to the camera, its long side its own up)
                             if(joined) {
                                 puff.At = (here + before.At) * .5f;
                                 (puff.Size, puff.Stretch, puff.Turn) = BodyMath.FlatOn(out_, here - before.At, (size + before.Size) * .5f, right, up);
                             } else (puff.Size, puff.Stretch, puff.Turn) = BodyMath.FlatDent(out_, size, toEye, right, up);
+                            // (a big soft one, on skin that turns away: as far toward the eye as its near side would go into it. Straight at it, so it's seen in the same place)
+                            if(m.Red) puff.At += toEye * (size * MathF.Sqrt(MathF.Max(0f, 1f - Vector3.Dot(out_, toEye) * Vector3.Dot(out_, toEye))) + .001f);
                             forkDabs[n++] = puff;
                         }
                         before = (here, size, true);
@@ -393,19 +439,19 @@ public sealed partial class Plugin {
         if(n > 0 || had > 0) RpSmokePublish();   // (had > 0: the smoke's own step left it to this one - RpSmoke.cs)
     }
 
+    /// <summary>A colour as it's handed over for something that doesn't shine: a drop's glint is as bright as its light, so that's no more than the colour needs.</summary>
+    private static (float Colour, float Light) Matte(Vector3 colour) {
+        colour = Vector3.Clamp(colour, Vector3.Zero, Vector3.One);
+        var most = Math.Clamp(MathF.Max(colour.X, MathF.Max(colour.Y, colour.Z)), .12f, 1f);
+        return (EffectSprite.Colour(colour / most), .92f * most);
+    }
+
     // ---------------------------------------------------------------- biting
 
     private const int KissBites = 32;                                       // (in how someone kisses: with the teeth. An older client leaves it out: a kiss)
     private bool kissBiting;                                                // (yours, this one)
-    private readonly Dictionary<string, DateTime> biteOnce = new();
     private readonly Dictionary<nint, float> biteShut = new();
     private readonly System.Collections.Concurrent.ConcurrentQueue<(nint From, nint On, int Vertex, float Turn, Vector3 At)> forkBites = new();
-
-    /// <summary>A pair's teeth on you: agreed to apart from their kisses.</summary>
-    private bool BiteAccepted(string uid) => !outColdMe && !(kissDenied.TryGetValue(uid, out var until) && until > DateTime.UtcNow) &&
-        (Fork.BitePairs.Contains(uid) || biteOnce.TryGetValue(uid, out var till) && till > DateTime.UtcNow);
-    private bool MouthAccepted(RemotePlayer remote) => (remote.KissSounds & KissBites) != 0 ? BiteAccepted(remote.Uid) : KissAccepted(remote.Uid);
-    private bool MouthAccepted(string uid) => remotes.TryGetValue(uid, out var remote) ? MouthAccepted(remote) : KissAccepted(uid);
 
     /// <summary>(The bone update, Kiss.cs) the teeth are there.</summary>
     private void BiteLands(nint from, nint on, int vertex, float turn, Vector3 at) { if(forkBites.Count < 8) forkBites.Enqueue((from, on, vertex, turn, at)); }
@@ -414,7 +460,8 @@ public sealed partial class Plugin {
         PlaySoundOf("kiss_suckle", 22, bite.At, .55f, bite.From);
         // (a pair's own mark comes from them - and one of an actor of yours is only your screen's)
         if(SelfActor()?.Address != bite.From && !LocalOne(bite.From) || bite.Vertex < 0 || !ForkSkinOk(bite.On, bite.Vertex) || !ForkMarksOn(bite.On)) return;
-        ForkMark(bite.On, false, new[] { bite.Vertex }, bite.Turn, string.Empty, ++forkMarkSeq);
+        var mark = ForkMark(new SkinMark { Who = bite.On, Seq = ++forkMarkSeq, Path = new[] { bite.Vertex }, Turn = bite.Turn, Hard = BodyMath.BiteHard(0f) });
+        if(SelfActor()?.Address == bite.From && kissBiting && kissMine?.Actor == bite.On) biteMine = mark;   // (still in there: harder as you go on - Fork/ForkPrints.cs)
     }
 
     /// <summary>(The bone update, after the mouths) whoever bites: the mouth open on the way in, shut on what's between the teeth.</summary>

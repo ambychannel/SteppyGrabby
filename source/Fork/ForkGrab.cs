@@ -217,6 +217,9 @@ public sealed partial class Plugin {
         public readonly float[] Short = new float[8];                           // (how far that still is from where it's wanted)
         public int Count;
         public bool Stood;                                                      // (on their own feet)
+        public int Lock;                                                        // (locked in place: which one of those it has - Fork/ForkLock.cs. 0: not)
+        public bool WasHeld, ByMe;
+        public bool Rooted;                                                     // (walked along by it: Fork/ForkGrabWalk.cs)
     }
 
     private const float PullOnceThere = .55f;   // (the hand's got to them, near enough)
@@ -275,6 +278,7 @@ public sealed partial class Plugin {
                 if(remote.Owner != 0 && remote.Extras.Pulls[side] is { } at && remote.Hands[side] is { Releasing: false, Away: false, Weight: > PullOnceThere } hold && ObjectAlive(remote.Owner) &&
                    (hold.Actor == me ? Fork.MoveMe : hold.Actor == remote.Owner || RemoteFor(hold.Actor) is not { Extras.NotMoved: true }) && ForkTheirsMay(remote, hold.Actor) && ForkSkinOk(hold.Actor, hold.ClickedVertex))
                     forkPullsNow.Add((hold, remote.Owner, at));
+        ForkLockedToo();
         if(forkPullsNow.Count == 0 && forkPulled.Count == 0) return;
         var dt = Math.Clamp(lastDt, 0f, .1f);
         foreach(var (hold, _, _) in forkPullsNow) if(!forkPulled.ContainsKey(hold.Actor) && ObjectAlive(hold.Actor)) forkPulled[hold.Actor] = new PulledBody();
@@ -316,12 +320,16 @@ public sealed partial class Plugin {
             ForkPulledBy(s, slot, cloud, v, hold.Place.On && Vector3.Distance(hold.Place.At, v.Rest) < .2f ? hold.Place.At : v.Rest, to, MathF.Max(dt, 1e-3f));
         }
         s.Stood = !Seated(who) && !LeansOn(who);
+        var locked = ForkLockedAs(who, s);
+        s.Rooted = held && grabLedNow.Contains(who);
         var goes = ForkPosePulled(body, pose, count, unit, s, dt, held, Fork.GrabWeight, Fork.GrabLoose, SelfActor()?.Address == who ? handsOwn : RemoteFor(who)?.Hands);
+        if(locked) ForkLockMoved(who, s, held);
+        s.WasHeld = held;
         // (much too far: it slips out of the hand - by whose hand it is, not here for a pair's)
         for(var i = 0; i < s.Count; i++)
             if(s.By[i] is { Pull: { } mine } hold) {
-                mine.Far = s.Short[i] > .55f * unit ? mine.Far + dt : 0f;
-                if(mine.Far > .5f) { mine.Far = -100f; if(forkSlips.Count < 8) forkSlips.Enqueue(hold); }
+                mine.Far = s.Short[i] > (s.Rooted ? 1.5f : .55f) * unit ? mine.Far + dt : 0f;   // (walked along: they're on their way)
+                if(mine.Far > (s.Rooted ? 1.5f : .5f)) { mine.Far = -100f; if(forkSlips.Count < 8) forkSlips.Enqueue(hold); }
             }
         if(kissTouched.Count > 0) {
             KissDone(who, body, pose, count);
@@ -331,7 +339,7 @@ public sealed partial class Plugin {
             cloud.ClimaxPosedFrame = renderFrame;
             ForkSkinAgain(who);
         }
-        return held || goes;
+        return held || goes || locked;
     }
 
     /// <summary>One of the things that pull on a body, as it's this frame: what of it it has, and where that's to go (its model space).</summary>
@@ -383,7 +391,15 @@ public sealed partial class Plugin {
             limbRest[limb] = pull.Rest;
             (s.LimbAt[limb]) = (local, lower);
             if(!s.Limbs[limb].On) s.Limbs[limb].Start(pull.Rest);
+            // (still swinging back, or locked as it hung: from where it's taken hold of now, not from where it was let go of)
+            else if(!s.Limbs[limb].Held) s.Limbs[limb].Again(pull.To);
         }
+        for(var limb = 0; limb < 4; limb++) {
+            var part = s.Limbs[limb];
+            if(limbBy[limb] < 0 && part is { Held: true, On: true } && s.Lock != 0) part.Keep();
+            part.Held = limbBy[limb] >= 0;
+        }
+        if(!held && s.WasHeld && s.Lock != 0) { s.Body.Keep(); s.Feet.Keep(); }
         for(var limb = 0; limb < 4; limb++) {
             var part = s.Limbs[limb];
             if(!part.On || !ForkLimbAt(body, pose, count, limb, out var arm)) { if(limbBy[limb] >= 0) s.Pulls[limbBy[limb]].On = false; part.On = false; limbBy[limb] = -1; continue; }
@@ -400,8 +416,8 @@ public sealed partial class Plugin {
             (pull.Rest, pull.On) = (arm.Top, far > most || !lower);
             pull.To = pull.On ? pull.To + way * (most / MathF.Max(far, 1e-4f)) : top;
         }
-        s.Body.Step(dt, rest, faces, s.Pulls.AsSpan(0, s.Count), unit, loose, stands, s.Feet.Middle);
-        var freeLeg = limbBy[2] >= 0 && s.Limbs[2].On ? 0 : limbBy[3] >= 0 && s.Limbs[3].On ? 1 : -1;
+        s.Body.Step(dt, rest, faces, s.Pulls.AsSpan(0, s.Count), unit, loose, stands, s.Feet.Middle, s.Rooted);
+        var freeLeg = limbBy[2] >= 0 && s.Limbs[2].On ? 0 : limbBy[3] >= 0 && s.Limbs[3].On ? 1 : s.Limbs[2].Raised ? 0 : s.Limbs[3].Raised ? 1 : -1;
         if(stands) s.Feet.Step(dt, s.Body.Shift, s.Body.ShiftSpeed, unit, held, freeLeg); else s.Feet.Stop();
         var any = !s.Body.Still || !s.Feet.Home;
         for(var limb = 0; limb < 4; limb++) any |= s.Limbs[limb].On;
@@ -523,10 +539,15 @@ public sealed partial class Plugin {
                 text.Append(n++ == 0 ? ",\"g\":[" : ",").Append(CultureInfo.InvariantCulture, $"[{side},{at.X:0},{at.Y:0},{at.Z:0}]");
             }
         if(n > 0) text.Append(']');
+        var walks = 0;
+        for(var side = 0; side < 2; side++) if(n > 0 && GrabLeadHold(handsOwn[side], Objects.LocalPlayer?.Address ?? 0)) walks |= 1 << side;
+        if(walks != 0) text.Append(",\"gw\":").Append(walks);
     }
 
     private static void ReceiveForkPulls(BodyExtras to, JsonElement x) {
         to.NotMoved = Int(x, "nm", 0) == 1;
+        to.PullWalks = Int(x, "gw", 0) & 3;
+        to.Version = Int(x, "v", 1);
         to.Pulls[0] = to.Pulls[1] = null;
         if(!x.TryGetProperty("g", out var list) || list.ValueKind != JsonValueKind.Array) return;
         Span<float> v = stackalloc float[3];

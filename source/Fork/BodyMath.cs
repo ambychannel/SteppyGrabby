@@ -215,6 +215,84 @@ internal static class BodyMath {
         return dents;
     }
 
+    /// <summary>What painted lips leave, in metres on the skin (across, up): the upper lip with its dip, the lower one, lighter in the creases. Strong: how
+    /// much of it came off there.</summary>
+    internal static List<(Vector2 At, float Size, float Strong)> LipPrint() {
+        var dabs = new List<(Vector2, float, float)>(90);
+        const float wide = .0225f, step = .0027f;
+        for(var c = -8; c <= 8; c++) {
+            var x = c * step + .0005f * MathF.Sin(c * 5.1f);
+            var full = MathF.Pow(MathF.Max(1f - x * x / (wide * wide), 0f), .6f);
+            // (creased, as lips are: no two of these alike beside each other)
+            var crease = .62f + .38f * MathF.Abs(MathF.Sin(c * 2.4f + .7f));
+            var bow = 1f - .30f * MathF.Exp(-x * x / (.0032f * .0032f));
+            for(var row = 0; row < 3; row++) {
+                var high = (row + .5f) / 3f;
+                var edge = row == 2 ? .72f : 1f;
+                if(full > .12f && (row == 0 || full > .35f)) dabs.Add((new Vector2(x, .0011f + high * .0088f * full * bow), .0029f, crease * edge * .72f));
+                if(full > .30f) dabs.Add((new Vector2(x * .92f + .0006f * (row - 1), -.0011f - high * .0098f * full), .0030f, (1.24f - crease * .5f) * .62f * edge));
+            }
+        }
+        return dabs;
+    }
+
+    // ---- walked along by a grab
+
+    /// <summary>Where someone's to be against whoever has hold of them: where they were, and on by as much as they're pulled further than they bend.</summary>
+    internal static Vector3 GrabSpot(Vector3 was, Vector3 pulled, float bends, float furthest) {
+        pulled.Y = was.Y = 0;
+        var far = pulled.Length();
+        var spot = far > bends ? was + pulled * ((far - bends) / far) : was;
+        var off = spot.Length();
+        return off > furthest ? spot * (furthest / off) : spot;
+    }
+
+    /// <summary>In step with someone: their step taken along with them, what's left closed at a walk - and stood still once it's as good as there.
+    /// Goes: on the way there, till it's reached.</summary>
+    internal static (Vector3 At, bool Goes) InStep(Vector3 at, Vector3 spot, Vector3 step, float speed, bool goes, float dt) {
+        at += step;
+        var left = spot - at;
+        var far = left.Length();
+        goes = far > (goes ? .012f : .07f);
+        if(!goes && step.LengthSquared() < 1e-10f || far < 1e-5f) return (at, goes);
+        var most = MathF.Min((1.5f + speed * .5f) * dt, far * Ease(dt, 9f) + .3f * dt);
+        return (far <= most ? spot : at + left / far * most, goes);
+    }
+
+    // ---- slapped red
+
+    internal const float SlapCools = 45f, RedWide = .062f;               // (s: half of it gone; m: how far round the spot it goes)
+
+    /// <summary>What's left of so many slaps on one spot, that many seconds on.</summary>
+    internal static float SlapHeat(float heat, float seconds) => heat * MathF.Pow(2f, -MathF.Max(seconds, 0f) / SlapCools);
+
+    /// <summary>How red that makes it, 0 to 1: nothing before that many slaps, all of it at two and a half times as many.</summary>
+    internal static float SlapRed(float heat, float after) => Smooth((heat - after + .6f) / (1.5f * after + .6f));
+
+    /// <summary>The patch that goes red, in metres on the skin: soft at its edge.</summary>
+    internal static List<(Vector2 At, float Size, float Strong)> RedPatch() {
+        var dabs = new List<(Vector2, float, float)>(61);
+        // (as a sunflower's seeds lie: evenly, and in no rows to be seen)
+        const int many = 72;
+        for(var i = 0; i < many; i++) {
+            var far = MathF.Sqrt((i + .5f) / many);
+            var (y, x) = MathF.SinCos(i * 2.39996f);
+            dabs.Add((new Vector2(x, y) * (far * RedWide * .98f), .0165f + .0035f * MathF.Sin(i * 1.7f), 1f - Smooth(far) * .85f));
+        }
+        return dabs;
+    }
+
+    // ---- teeth: how hard, and what gives
+
+    /// <summary>How hard teeth press, the mouse drawn down that far since they went in (0 to 1): a nip by itself, all of it by the end.</summary>
+    internal static float BiteHard(float drawn) => .22f + .78f * Math.Clamp(drawn, 0f, 1f);
+
+    /// <summary>How much it bleeds: 0 not at all, up to 1. Tough: how hard a bite that skin takes - 1: whatever comes.</summary>
+    internal static float Bleeds(float hard, float tough) => tough >= .995f || hard < tough ? 0f : .25f + .75f * Smooth((hard - tough) / MathF.Max(1f - tough, .05f));
+
+    /// <summary>A trickle of it, how far down it's got (0 to 1 of its length), that many seconds after.</summary>
+    internal static float Trickled(float seconds, float bleeds) => 1f - MathF.Exp(-MathF.Max(seconds, 0f) / (7f - 3f * Math.Clamp(bleeds, 0f, 1f)));
+
     /// <summary>How strong a mark still is, that much of its life gone: full at first, then slowly away.</summary>
     internal static float MarkLeft(float gone) => gone <= 0f ? 1f : gone >= 1f ? 0f : 1f - Smooth((gone - 0.35f) / 0.65f);
 

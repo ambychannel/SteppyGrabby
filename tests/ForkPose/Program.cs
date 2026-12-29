@@ -250,10 +250,10 @@ unsafe sealed partial class Tests(Assembly plugin, string? csv) {
         Is(Get(read, "Fork") != null, "the fork's own settings are there too");
         // a settings file with nonsense in it
         var fork = Activator.CreateInstance(plugin.GetType("GrabbySlappy.ForkSettings")!)!;
-        Set(fork, "BreathRate", float.NaN); Set(fork, "BendTo", 9000f); Set(fork, "MarkColour", new Vector3(float.PositiveInfinity, -4, 2)); Set(fork, "Commands", new List<string> { "/hug", "rm -rf", "", null! }); Set(fork, "BitePairs", null);
+        Set(fork, "BreathRate", float.NaN); Set(fork, "BendTo", 9000f); Set(fork, "MarkColour", new Vector3(float.PositiveInfinity, -4, 2)); Set(fork, "Commands", new List<string> { "/hug", "rm -rf", "", null! });
         fork.GetType().GetMethod("Tidy", All)!.Invoke(fork, null);
         var colour = (Vector3)Get(fork, "MarkColour");
-        Is((float)Get(fork, "BreathRate") == 24 && (float)Get(fork, "BendTo") == 110 && colour is { Y: 0, Z: 1 } && float.IsFinite(colour.X) && ((List<string>)Get(fork, "Commands")).SequenceEqual(new[] { "/hug" }) && Get(fork, "BitePairs") != null, "nonsense in the file put right");
+        Is((float)Get(fork, "BreathRate") == 24 && (float)Get(fork, "BendTo") == 110 && colour is { Y: 0, Z: 1 } && float.IsFinite(colour.X) && ((List<string>)Get(fork, "Commands")).SequenceEqual(new[] { "/hug" }), "nonsense in the file put right");
     }
 
     private float Const(string name) => (float)M.GetField(name, All)!.GetValue(null)!;

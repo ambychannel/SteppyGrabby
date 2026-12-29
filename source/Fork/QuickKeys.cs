@@ -102,8 +102,11 @@ public sealed partial class Plugin {
             Move(id, label, icon, () => forkMouse == mode, () => ForkMode(mode), tip, () => forkMouse == mode ? "Back to hands" : "Use with the grab key") with { Key = key };
         yield return Mode("grab", "Grab mode", FontAwesomeIcon.HandRock, ForkMouse.Grab, () => Fork.GrabKey, "What you take hold of comes along: a head, an arm, a leg, all of them. Hold and drag, then walk off with it. A click lets go.");
         yield return Move("grabgo", "Let go of grabs", FontAwesomeIcon.HandPaper, () => ForkPullsAny, () => ForkPullsOff(), "Both hands let go of what they were pulling along.");
+        yield return Move("grabwalk", "Grab walks them", FontAwesomeIcon.PeopleArrows, () => Fork.GrabWalks, () => { Fork.GrabWalks = !Fork.GrabWalks; Save(); }, "On: whoever you've grabbed walks in step with you, for real. Off: a grab only bends and drags what's drawn.", () => Fork.GrabWalks ? "Only bend them" : "Walk them along");
+        yield return Move("lockthem", "Lock them", FontAwesomeIcon.UserLock, () => ForkLocked(ForkLockThem()), () => ForkLockToggle(ForkLockThem()), "Whoever you hold, or your target, stays the way they've been moved. Either of you can undo it.", () => ForkLocked(ForkLockThem()) ? "Unlock them" : "Lock them in place") with { Key = () => Fork.LockKey };
+        yield return Move("lockme", "Lock me", FontAwesomeIcon.Lock, () => SelfActor() is { } me && ForkLocked(me.Address), () => ForkLockToggle(SelfActor()?.Address ?? 0), "You stay the way you've been moved. Either of you can undo it.", () => SelfActor() is { } me && ForkLocked(me.Address) ? "Unlock me" : "Lock me in place");
         yield return Mode("feet", "Feet mode", FontAwesomeIcon.ShoePrints, ForkMouse.Feet, () => Fork.FeetKey, "The grab key moves your feet: left and right button, a foot each. Hold to place, click to stomp.");
-        yield return Mode("bite", "Bite mode", FontAwesomeIcon.Tooth, ForkMouse.Bite, () => Fork.BiteKey, "The grab key bites where you click. Leaves a mark.");
+        yield return Mode("bite", "Bite mode", FontAwesomeIcon.Tooth, ForkMouse.Bite, () => Fork.BiteKey, "The grab key bites where you click. Hold and draw the mouse down to bite harder: past a point it bleeds.");
         yield return Mode("scratch", "Scratch mode", FontAwesomeIcon.Paw, ForkMouse.Scratch, () => Fork.ScratchKey, "Hands resting on skin dig their nails in. Slide one to scratch.");
         yield return Move("hands", "Move hands", FontAwesomeIcon.HandPaper, () => ForkMovableHand(0)?.Tweak.Any == true || ForkMovableHand(1)?.Tweak.Any == true, () => forkWindow.IsOpen = true, "Sliders to turn, shift and close a hand that's on someone.");
         yield return Move("pickthem", "Only them", FontAwesomeIcon.UserFriends, () => Fork.PickWho == PickThem, () => ForkPickWho(PickThem), "The mouse goes through your own body: up close it's theirs you get hold of. Again: anyone.");
@@ -124,7 +127,7 @@ public sealed partial class Plugin {
         yield return Move("down", "Crouch lower", FontAwesomeIcon.ChevronDown, null, () => crouchLevel = CrouchWheel(crouchLevel, CrouchStep * 4), "Down a step: squatting, kneeling, folded over.");
         yield return Move("up", "Crouch higher", FontAwesomeIcon.ChevronUp, null, () => crouchLevel = CrouchWheel(crouchLevel, -CrouchStep * 4), "Up a step.");
         yield return Move("stand", "Stand up", FontAwesomeIcon.Male, null, () => { crouchLevel = 0; ForkUpright(); ForkFeetOff(); }, "Out of a crouch, a bend, both feet down.");
-        yield return Move("clean", "Wipe marks", FontAwesomeIcon.Eraser, () => forkMarks.Length > 0, () => ForkMarksClear(), "Every bite and scratch mark on your screen, gone.");
+        yield return Move("clean", "Wipe marks", FontAwesomeIcon.Eraser, () => forkMarks.Length > 0, () => ForkMarksClear(), "Every mark on your screen, gone.");
         yield return Move("window", "Moves & marks", FontAwesomeIcon.SlidersH, () => forkWindow.IsOpen, () => forkWindow.Toggle(), "Sliders for hands, feet, bending, breathing and marks.");
     }
 

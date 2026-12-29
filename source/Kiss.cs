@@ -286,6 +286,7 @@ public sealed partial class Plugin {
             kissTilt = new Vector2(Math.Clamp(moved.X, -24f, 24f), 0f);   // (side to side only - no nodding)
         }
         var draw = ImGui.GetWindowDrawList();
+        if(kissBiting) ForkBiteInput(draw, mouse, left && !slide);
         draw.AddCircle(mouse, 7f * UiScale, kissMine != null ? 0xFFB469FFu : 0x80FFFFFFu, 24, 2f);
         ImGui.End();
     }
@@ -344,7 +345,7 @@ public sealed partial class Plugin {
             if(remote.KissTo == mine) {
                 if(SelfLalafell || KissOff(remote.Uid) || PassedOut(self.Address)) continue;
                 // (asked first - unless they're one you always allow, or you said yes a little while ago)
-                if(!MouthAccepted(remote)) {
+                if(!KissAccepted(remote.Uid)) {
                     if(!(kissDenied.TryGetValue(remote.Uid, out var until) && until > now) && (asking.Length == 0 || remote.Uid == kissAsking)) asking = remote.Uid;   // (the one already asked about stays)
                     continue;
                 }
@@ -362,7 +363,7 @@ public sealed partial class Plugin {
         }
         // (the question stays up a little after their lips have gone - a quick peck is still asked about)
         if(asking.Length > 0) { kissAsking = asking; kissAskTill = now.AddSeconds(15); }
-        else if(kissAsking.Length > 0 && (now > kissAskTill || MouthAccepted(kissAsking))) kissAsking = string.Empty;
+        else if(kissAsking.Length > 0 && (now > kissAskTill || KissAccepted(kissAsking))) kissAsking = string.Empty;
         // (the short kiss: its seconds counted from when the lips meet)
         if(kissTimedOn != 0 && kissTimedEnd == DateTime.MaxValue && all != null && all.Exists(k => k.Item1 == kisser && k.Item2 == kissTimedOn))
             kissTimedEnd = now.AddSeconds(KissTimedSeconds);
@@ -387,15 +388,8 @@ public sealed partial class Plugin {
         if(!remotes.TryGetValue(kissAsking, out var remote) || remote.Owner == 0) return;
         var name = NameOf(remote.Owner);
         if(outColdMe || config.AutoDenyKiss && !config.DefKissOk) { kissDenied[kissAsking] = DateTime.UtcNow.AddSeconds(20); kissAsking = string.Empty; return; }
-        var bites = (remote.KissSounds & KissBites) != 0;   // (teeth: agreed to by themselves, not along with kisses)
-        var message = bites ? "wants to bite you." : "wants to kiss you.";
+        const string message = "wants to kiss you.";
         var answer = ConsentPrompt("kiss", remote, name, message);
-        if(bites && answer is ConsentChoice.Always or ConsentChoice.Once) {
-            if(answer == ConsentChoice.Always) { if(!Fork.BitePairs.Contains(kissAsking)) Fork.BitePairs.Add(kissAsking); Save(); }
-            else biteOnce[kissAsking] = DateTime.UtcNow.AddMinutes(10);
-            kissAsking = string.Empty;
-            return;
-        }
         if(answer == ConsentChoice.Always) {
             if(config.SyncPairs.Find(p => p.Uid == kissAsking) is { } pair) pair.KissOk = true;
             else if(AutoPrefMakeForUid(kissAsking, name) is { } auto) { auto.KissOk = true; auto.Own |= OwnKiss; }
@@ -414,7 +408,7 @@ public sealed partial class Plugin {
         List<string>? yes = null, no = null;
         foreach(var remote in remotes.Values) {
             if(remote.Owner == 0 || remote.KissTo != mine || mine.Length == 0 || IdentOf(remote.Owner) is not { Length: > 0 } ident) continue;
-            if(MouthAccepted(remote) && !KissOff(remote.Uid) && !SelfLalafell) (yes ??= new()).Add(ident);
+            if(KissAccepted(remote.Uid) && !KissOff(remote.Uid) && !SelfLalafell) (yes ??= new()).Add(ident);
             else if(KissOff(remote.Uid) || outColdMe || kissDenied.TryGetValue(remote.Uid, out var until) && until > now) (no ??= new()).Add(ident);
         }
         var text = string.Empty;
@@ -505,6 +499,7 @@ public sealed partial class Plugin {
                     if((to.Sounds & KissBites) != 0) BiteLands(who, to.Target, to.Vertex, to.Shown.X, kissSpotWorld);
                     // (a kiss that landed: counted - yours given, or one on you)
                     else if(SelfActor() is { } me) {
+                        if(to.Vertex >= 0) KissLands(who, to.Target, to.Vertex, to.Shown.X);   // (on skin, not mouth to mouth: lipstick - Fork/ForkPrints.cs)
                         if(who == me.Address) Count(ref config.StatKissesGiven);
                         else if(to.Target == me.Address) Count(ref config.StatKissesTaken);
                     }

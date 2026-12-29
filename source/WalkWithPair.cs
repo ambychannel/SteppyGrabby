@@ -28,6 +28,7 @@ public sealed partial class Plugin {
         public bool Led;                // they're leading you off (not just holding your hand standing)
         public ushort Anim;             // their own movement animation now (a walk, run, strafe - 0: none)
         public float DrawnFacing = float.NaN;   // the way their model's drawn facing (turned from their facing in a diagonal strafe)
+        public float Turned = float.NaN;        // (walked along by a grab: how you face against them, whichever way that is - Fork/ForkGrabWalk.cs)
         public Vector3 Leader = new(float.NaN);   // where they are (on their screen) - you show them there, against you
         public DateTime At;
     }
@@ -450,13 +451,14 @@ public sealed partial class Plugin {
                 foreach(var remote in remotes.Values)
                     if(remote.Owner != 0) foreach(var line in remote.LeashLines) if(line.Actor == leashedMe.Address) { onAnyLeash = true; if(remote.LeashMode != 2 || line.Balloon) onLeash = true; }
             if(carriedByOwner != 0) onLeash = true;
+            foreach(var remote in remotes.Values) if(GrabWalksMe(remote)) onLeash = true;   // (walked along by a pair's grab: as on their leash)
             // (you can't be walked for a couple of seconds - they're too far off, you're mounted...: your keys are yours till
             // you can again, not both standing still. The one holding you only standing there sends no spot: you stay put)
             var stuck = false;
             if(onLeash && !followingPair && Objects.LocalPlayer is { } heldOne) {
                 stuck = SelfRiding();
                 foreach(var remote in remotes.Values)
-                    if(remote.Owner != 0 && LeashedBy(remote.Owner) &&
+                    if(remote.Owner != 0 && (LeashedBy(remote.Owner) || GrabWalksMe(remote)) &&
                        (remote.Lead != null || (LeaderReallyAt(remote.Owner) is { } theirs && Vector3.Distance(theirs, heldOne.Position) > 20))) stuck = true;
             }
             if(!stuck) notWalkedSince = default;
@@ -488,6 +490,7 @@ public sealed partial class Plugin {
         if(config.LeadByHand && Objects.LocalPlayer is { } tailHolder)
             foreach(var h in hands)
                 if(TailLeadHold(h, tailHolder.Address) && IsPlayer(h!.Actor) && (!IsPair(h.Actor) || WalkAgreedWith(h.Actor))) leashing = true;
+        foreach(var h in handsOwn) if(GrabLeadHold(h, Objects.LocalPlayer?.Address ?? 0) && RemoteFor(h!.Actor) is { } grabbed && GrabWalkTakes(grabbed)) leashing = true;   // (or walk along by a grab)
         // (carrying someone: slow-walking too - and on standard movement, like the one being led; Carry.cs)
         var carrying = CarryingNow;
         carryingStandard = carrying;
@@ -526,6 +529,7 @@ public sealed partial class Plugin {
             // (dragged by the tail - in their hand now, not out of reach: walking backwards - sent as face to face; a plain hold
             // on it walks nobody)
             if(DragsMyTail(remote, self.Address)) holdsMine = true;
+            if(GrabWalksMe(remote)) holdsMine = true;   // (walked along by their grab)
             // (hands joined - or were a moment ago: a hand swap / re-grip on either side takes a moment, and the walk
             // carries on through it rather than stopping and dropping their copy back to where they really are)
             // (or they're calling you over with their hold hands key - whitelisted only)
@@ -582,7 +586,9 @@ public sealed partial class Plugin {
             } else turnOffset = null;
             // (dragged by the tail, not pulled just now (sent as face to face only while pulled): you stand as you are - not turned
             // to their facing, nor round with them as they turn on the spot; let go of, still as you are)
-            var tailStanding = !lead.FaceToFace && TailLead(remote) < 0;
+            // (walked along by their grab: as you faced against them when they took hold, standing and turning too)
+            if(!float.IsNaN(lead.Turned) && !float.IsNaN(leadFacing) && GrabWalksMe(remote)) { walkFacing = WrapPi(leadFacing + lead.Turned); turnOffset = null; }
+            var tailStanding = !lead.FaceToFace && TailLead(remote) < 0 && !GrabWalksMe(remote);
             // (and right where they have you - not stepped on ahead by how they move: walking up to you, or round you, moves
             // nobody)
             if(tailStanding) { walkFacing = float.NaN; turnOffset = null; walkTarget = lead.Spot; }
@@ -766,7 +772,7 @@ public sealed partial class Plugin {
         var mySide = hands[0] is { Releasing: false } h0 && (h0.Actor == realLeader || h0.Actor == owner) ? 0 : 1;
         var natural = NaturalApart(Objects.LocalPlayer?.Address ?? 0, mySide, realLeader, 1 - mySide);
         var flat = new Vector2(offset.X, offset.Z);
-        if(natural < 5 && flat.Length() > natural + 0.35f) {
+        if(natural < 5 && flat.Length() > natural + 0.35f && float.IsNaN(lead.Turned)) {
             flat *= (natural + 0.35f) / flat.Length();
             offset = new Vector3(flat.X, offset.Y, flat.Y);
         }
@@ -1071,7 +1077,7 @@ public sealed partial class Plugin {
         var told = 0;
         var turning = SelfTurning() != 0 ? 1 : 0;
         var movingNow = selfVelocity.LengthSquared() > 0.09f ? 1 : 0;
-        void Tell(nint who, Vector3 spot, bool faceToFace, bool isLed, bool calling = false) {
+        void Tell(nint who, Vector3 spot, bool faceToFace, bool isLed, bool calling = false, float turned = float.NaN) {
             var to = IdentOf(who);
             if(to.Length == 0) { LeadWhy(who, "a pair, but not known as a player here - not told"); return; }
             LeadWhy(who, "a synced pair - telling them where to walk");
@@ -1082,7 +1088,7 @@ public sealed partial class Plugin {
                 .Append(",\"r\":").Append(F(self.Rotation)).Append(",\"f\":").Append(faceToFace ? 1 : 0)
                 .Append(",\"t\":").Append(turning).Append(",\"mv\":").Append(movingNow).Append(",\"ld\":").Append(isLed ? 1 : 0).Append(",\"a\":").Append(SelfMoveTimeline()).Append(",\"dr\":").Append(F(SelfDrawnYaw(self.Rotation)))
                 .Append(",\"m\":[").Append(F(self.Position.X)).Append(',').Append(F(self.Position.Y)).Append(',').Append(F(self.Position.Z)).Append(']')
-                .Append(calling ? ",\"c\":1}" : "}");
+                .Append(float.IsNaN(turned) ? string.Empty : ",\"o\":" + F(turned)).Append(calling ? ",\"c\":1}" : "}");
         }
         foreach(var (who, l) in led) {
             if(l.Releasing || l.External) continue;   // (the one leading you, as a copy: not yours to lead)
@@ -1095,7 +1101,7 @@ public sealed partial class Plugin {
             }
             // (dragged by the tail: they face away from you - told as face to face, which turns them round from your way;
             // standing, not - they stay facing as they are)
-            Tell(who, l.At, l.FaceToFace || (l.ByTail && l.TailPulled), true);
+            Tell(who, l.At, l.FaceToFace || (l.ByTail && l.TailPulled), true, false, l.ByGrab ? l.GrabTurn : float.NaN);
         }
         // holding a pair's hand, not walked off yet: where they stand (so they turn with you on the spot)
         foreach(var h in hands) {
@@ -1140,6 +1146,8 @@ public sealed partial class Plugin {
             if(!float.IsFinite(lead.Facing) || MathF.Abs(lead.Facing) > 7f) lead.Facing = float.NaN;   // (a facing: within a turn - or not taken)
             if(!MovementTimeline(lead.Anim)) lead.Anim = 0;   // (how they walk - nothing else played on whoever's led)
             lead.DrawnFacing = Num(e, "dr", float.NaN);
+            lead.Turned = Num(e, "o", float.NaN);
+            if(!float.IsFinite(lead.Turned) || MathF.Abs(lead.Turned) > 7f) lead.Turned = float.NaN;
             if(!float.IsFinite(lead.DrawnFacing) || MathF.Abs(lead.DrawnFacing) > 7f) lead.DrawnFacing = float.NaN;
             if(e.TryGetProperty("m", out var m) && m.ValueKind == System.Text.Json.JsonValueKind.Array && m.GetArrayLength() == 3) {
                 if(Vec(m, 0, 3) is { } at && Vector3.Distance(at, lead.Spot) < 4) lead.Leader = at;

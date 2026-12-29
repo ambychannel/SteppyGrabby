@@ -53,7 +53,7 @@ public sealed partial class Plugin {
                 if(ImGui.CollapsingHeader("Hands", ImGuiTreeNodeFlags.DefaultOpen)) {
                     Tick("Reach anywhere", ref fork.FreeReach, "Your hands go where you click and stay till you let go: any angle, behind you, through anything. Off: they come off when an arm couldn't do it.");
                     if(!fork.FreeReach) ImGui.BeginDisabled();
-                    Slider("Arms stretch", ref fork.ArmStretch, 0f, ForkSettings.StretchMost, "%.0f%% longer", "How much longer an arm may get for what it can't reach. 0%: it points there, at arm's length.", 100f);
+                    Slider("Arms stretch", ref fork.ArmStretch, 0f, ForkSettings.StretchMost, "%.0f%% longer", "How much longer an arm may get for what it can't reach. 0%, as it comes: it points there, at arm's length.", 100f);
                     if(!fork.FreeReach) ImGui.EndDisabled();
                     ImGui.TextUnformatted("The mouse takes");
                     foreach(var (who, name, tip) in new[] { (PickAnyone, "Anyone", "Whoever's in front."), (PickThem, "Only them", "It goes through your own body: up close it's theirs you get hold of."), (PickMe, "Only me", "Your own body, whoever's in front of it.") }) {
@@ -77,8 +77,16 @@ public sealed partial class Plugin {
                     if(Press("Let go", p.ForkPullsAny, "Both hands let go of what they were pulling along.")) p.ForkPullsOff();
                     Slider("How heavy", ref fork.GrabWeight, 0f, 1f, "%.0f%%", "0%: at once after your hand. 100%: it lags behind and swings through.", 100f);
                     Slider("How loose", ref fork.GrabLoose, 0f, 1f, "%.0f%%", "How loosely their body hangs together. 0%: stiff, back in place at once. 100%: floppy, it swings on after you let go.", 100f);
+                    var mySelf = SelfActor()?.Address ?? 0;
+                    var them = p.ForkLockThem();
+                    if(Press(p.ForkLocked(mySelf) ? "Unlock me" : "Lock me in place", p.ForkLocked(mySelf), "You stay the way you've been moved, instead of going back. Either of you can undo it.")) p.ForkLockToggle(mySelf);
+                    ImGui.SameLine();
+                    if(them == 0) ImGui.BeginDisabled();
+                    if(Press((p.ForkLocked(them) ? "Unlock " : "Lock ") + (them == 0 ? "them" : p.NameOf(them)) + "###lockthem", p.ForkLocked(them), "Whoever you hold, or your target: they stay the way they've been moved. Moved again, they stay where you let go. Either of you can undo it.")) p.ForkLockToggle(them);
+                    if(them == 0) ImGui.EndDisabled();
+                    Tick("They walk along with you", ref fork.GrabWalks, "Whoever you've grabbed walks in step with you, for real - as on a leash. They keep their place against you as you walk and turn. A pair's Leash permission counts for it. Off: a grab only bends and drags what's drawn.");
                     Tick("Keep hold after the button", ref fork.GrabStays, "Off: letting go of the mouse button lets go of them, unless your hands are locked.");
-                    Tick("Pairs can move me", ref fork.MoveMe, "Off: a pair's grab holds you, but moves nothing of you, on anyone's screen.");
+                    Tick("Pairs can move me", ref fork.MoveMe, "Off: a pair's grab holds you, but moves nothing of you, on anyone's screen. Nor can they walk you along, or lock you in place.");
                 }
                 if(ImGui.CollapsingHeader("Feet", ImGuiTreeNodeFlags.DefaultOpen)) {
                     if(Press("Stomp left", false, "Where it's put, or in front of you.")) p.ForkStompHere(0);
@@ -113,24 +121,35 @@ public sealed partial class Plugin {
                     Slider("Calms down in", ref fork.BreathRecovery, 5f, 180f, "%.0f s", "How long Catch your breath takes.");
                     Tick("Breath sounds", ref fork.BreathSound, "Yours and your pairs', on your side.");
                 }
-                if(ImGui.CollapsingHeader("Bites and scratches", ImGuiTreeNodeFlags.DefaultOpen)) {
-                    Tick("Show marks", ref fork.MarksShown, "Bite and scratch marks on anyone, on your screen.");
-                    Tick("Marks on me", ref fork.MarksOnMe, "Off: no pair's bites or scratches leave a mark on you, on anyone's screen.");
+                if(ImGui.CollapsingHeader("Bites, scratches, slaps, lipstick", ImGuiTreeNodeFlags.DefaultOpen)) {
+                    Tick("Show marks", ref fork.MarksShown, "Marks on anyone, on your screen.");
+                    Tick("Marks on me", ref fork.MarksOnMe, "Off: no pair leaves a mark on you, on anyone's screen.");
+                    if(ImGui.ColorEdit3("My blood", ref fork.MarkColour, ImGuiColorEditFlags.NoInputs)) changed = true;
+                    if(ImGui.IsItemHovered()) PluginTip.Text("The colour of every bite, scratch and slap mark on you, whoever leaves it. Theirs is theirs to choose.");
+                    Slider("My skin holds to", ref fork.SkinHolds, .25f, 1f, "%.0f%%", "A bite harder than this makes you bleed. 100%: none does.", 100f);
                     Slider("Fade after", ref fork.MarkMinutes, .5f, 120f, "%.0f min", "How long a mark takes to go.");
                     Slider("Strength", ref fork.MarkStrength, .1f, 1f, "%.0f%%", "How strong they look.", 100f);
-                    if(ImGui.ColorEdit3("Colour", ref fork.MarkColour, ImGuiColorEditFlags.NoInputs)) changed = true;
                     Slider("Mouth opens", ref fork.BiteOpen, .2f, 1f, "%.0f%%", "How wide you open for a bite.", 100f);
                     if(ImGui.Button("Wipe all marks")) p.ForkMarksClear();
-                    if(fork.BitePairs.Count > 0) {
-                        ImGui.SameLine();
-                        if(ImGui.Button($"Ask me again before bites ({fork.BitePairs.Count})")) { fork.BitePairs.Clear(); changed = true; }
-                        if(ImGui.IsItemHovered()) PluginTip.Text("Takes back every \"Always\" you gave a pair for biting.");
+                    ImGui.Spacing();
+                    Tick("Slaps redden the skin", ref fork.SlapsRedden, "On anyone, on your screen: one spot slapped over and over.");
+                    if(fork.SlapsRedden) {
+                        Slider("After", ref fork.RedAfter, 2f, 30f, "%.0f slaps", "On one spot, close together. Half as many count after 45 seconds.");
+                        Slider("How red", ref fork.RedStrength, .1f, 1f, "%.0f%%", "At its reddest.", 100f);
                     }
+                    ImGui.TextUnformatted("My kisses leave");
+                    if(ImGui.IsItemHovered()) PluginTip.Text("Kisses on skin, not mouth to mouth. On bare skin only.");
+                    foreach(var (which, name, tip) in new[] { (0, "What I wear", "Your lipstick's colour, as your character has it on. None on: nothing."), (1, "This colour", "For make-up that's painted into a face mod: the plugin can't see that."), (2, "Nothing", "No lipstick marks.") }) {
+                        ImGui.SameLine();
+                        if(Press(name + "##lips", fork.LipMarks == which, tip)) { fork.LipMarks = which; changed = true; }
+                    }
+                    if(fork.LipMarks == 1 && ImGui.ColorEdit3("My lipstick", ref fork.LipColour, ImGuiColorEditFlags.NoInputs)) changed = true;
                 }
                 if(ImGui.CollapsingHeader("Keys")) {
                     ImGui.TextDisabled("Optional - everything here is on the Quick Bar too.");
                     Key("Grab", 29, fork.GrabKey, "Held: what your hand takes hold of comes along.");
                     Key("Only them", 30, fork.PickKey, "The mouse goes through your own body. Again: anyone.");
+                    Key("Lock", 31, fork.LockKey, "Whoever you hold - or your target, or you - stays as they're put. Again: unlocked.");
                     Key("Feet", 25, fork.FeetKey, "Held: the mouse moves your feet.");
                     Key("Bite", 26, fork.BiteKey, "Held: a click bites.");
                     Key("Scratch", 27, fork.ScratchKey, "Held: as the grab key, with your nails out.");
@@ -207,6 +226,7 @@ public sealed partial class Plugin {
             case 28: Fork.BendKey = combo; break;
             case 29: Fork.GrabKey = combo; break;
             case 30: Fork.PickKey = combo; break;
+            case 31: Fork.LockKey = combo; break;
             default: return false;
         }
         NoteCombos();

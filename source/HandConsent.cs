@@ -15,9 +15,9 @@ namespace GrabbySlappy;
 public sealed partial class Plugin {
     private static readonly Dictionary<string, string> consentTips = new() {
         ["Hands"] = "Hand holding.\nTicked: they can take your hand and walk with you without asking.\nUnticked: you get asked each time.",
-        ["Leash"] = "Leash.\nTicked: they can put you on their leash without asking.\nUnticked: you get asked each time.",
+        ["Leash"] = "Leash - and being walked along by their grab.\nTicked: they can put you on their leash, or grab you and walk you along, without asking.\nUnticked: you get asked each time.",
         ["Carry"] = "Carry - and being dragged along by your tail.\nTicked: they can pick you up and carry you, or drag you along by your tail, without asking.\nUnticked: you get asked each time.",
-        ["Kiss"] = "Kissing - bites are always asked about by themselves.\nTicked: they can kiss you without asking.\nUnticked: you get asked first - Accept Once, Always Accept or Deny.",
+        ["Kiss"] = "Kissing and biting.\nTicked: they can kiss and bite you without asking.\nUnticked: you get asked first - Accept Once, Always Accept or Deny.",
         ["Undress"] = "Undress.\nTicked: with a hand on you, their undress key takes that piece of your outfit off without asking.\nUnticked: you get asked first.\nIt happens in your own game through Glamourer; /slappy redress puts everything back.",
         ["DPS"] = "DPS.\nTicked: they can start DPS with you without asking.\nUnticked: you get asked each time.",
         ["Touch"] = "Touch.\nTicked: their grabs, slaps, feet and nails can land on you.\nUnticked: they can't touch you at all, on anyone's screen.\nHand holding has its own setting.",

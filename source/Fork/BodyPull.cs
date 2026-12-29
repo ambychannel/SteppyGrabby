@@ -45,6 +45,17 @@ internal sealed class BodyPull {
     internal Quaternion Turn(int joint) => joint <= 0 ? turned[0] : Quaternion.Normalize(turned[joint] * Quaternion.Inverse(turned[joint - 1]));
     internal bool Still { get; private set; } = true;
 
+    // ---- locked in place (Fork/ForkLock.cs): it stays as it's been put, instead of going back
+    internal const int Numbers = Ways;
+    private readonly float[] kept = new float[Ways];
+    internal bool Locked { get; private set; }
+    /// <summary>It stays as it is now.</summary>
+    internal void Keep() { Array.Copy(at, kept, Ways); for(var k = 0; k < Ways; k++) speed[k] *= .15f; Locked = true; Still = false; }
+    /// <summary>It goes to that, and stays there.</summary>
+    internal void Keep(ReadOnlySpan<float> to) { for(var k = 0; k < Ways; k++) kept[k] = to[k]; Locked = true; Still = false; }
+    internal void Unlock() { Locked = false; }
+    internal ReadOnlySpan<float> Kept => kept;
+
     internal BodyPull() => Array.Fill(turned, Quaternion.Identity);
 
     internal void Stop() { Array.Clear(at); Array.Clear(speed); Array.Fill(turned, Quaternion.Identity); Shift = default; Still = true; }
@@ -54,7 +65,7 @@ internal sealed class BodyPull {
 
     /// <summary>A while on. Rest: where its joints are by themselves; faces: which way it does. Loose: 0 stiff .. 1 floppy. Stands: on its feet - else its
     /// hips stay where they are. Over: how far its feet have gone (they're what it leans from, held).</summary>
-    internal void Step(float dt, ReadOnlySpan<Vector3> rest, Quaternion faces, Span<Pull> pulls, float unit, float loose, bool stands, Vector3 over = default) {
+    internal void Step(float dt, ReadOnlySpan<Vector3> rest, Quaternion faces, Span<Pull> pulls, float unit, float loose, bool stands, Vector3 over = default, bool rooted = false) {
         if(!(dt > 0f) || !(unit > 0f)) { Places(rest, faces); return; }
         var held = false;
         foreach(var p in pulls) held |= p.On;
@@ -67,6 +78,7 @@ internal sealed class BodyPull {
                 var k = j * 3 + a;
                 stiff[k] = quick * quick * pace * pace;
                 damp[k] = 2f * spring * quick * pace;
+                from[k] = Locked ? Math.Clamp(kept[k], low[a] * BodyMath.Deg, high[a] * BodyMath.Deg) : 0f;
                 gives[k] = (j == 0 && !stands ? 0f : give[a] * (j > 0 && j < Neck ? .6f + .8f * loose : 1f)) * quick * quick / (unit * unit);
                 (least[k], most[k]) = (low[a] * BodyMath.Deg, high[a] * BodyMath.Deg);
             }
@@ -76,8 +88,9 @@ internal sealed class BodyPull {
             var quick = held ? WholeQuick[a] : WholeBack[a];
             stiff[k] = quick * quick;
             damp[k] = 2f * quick;
-            from[k] = held && a != 1 ? over[a] : 0f;
-            gives[k] = stands ? WholeGives[a] * quick * quick : 0f;
+            from[k] = held && a != 1 ? over[a] : Locked ? Math.Clamp(kept[k], a == 1 ? -DownMost * unit : -AlongMost * unit, a == 1 ? UpMost * unit : AlongMost * unit) : 0f;
+            gives[k] = stands && (a == 1 || !rooted) ? WholeGives[a] * quick * quick : 0f;   // (rooted: walked along on their own feet - they bend, and aren't slid off their spot)
+            if(rooted && a != 1) from[k] = 0f;
             (least[k], most[k]) = a == 1 ? (-DownMost * unit, UpMost * unit) : (-AlongMost * unit, AlongMost * unit);
         }
         if(ways.Length < pulls.Length * Ways) (ways, was) = (new Vector3[pulls.Length * Ways], new Vector3[pulls.Length]);
@@ -90,7 +103,7 @@ internal sealed class BodyPull {
             if(!float.IsFinite(at[k] + speed[k])) { Stop(); Places(rest, faces); return; }
             moves = MathF.Max(moves, MathF.Max(MathF.Abs(at[k]), MathF.Abs(speed[k]) * .2f));
         }
-        Still = !held && moves < 5e-4f;
+        Still = !held && !Locked && moves < 5e-4f;
         if(Still) { Stop(); Places(rest, faces); }
     }
 
@@ -170,7 +183,17 @@ internal sealed class LimbPull {
     internal Vector3 At, Speed;                  // (held: where that place has got to)
     internal Vector3 Upper, Bend;                // (how far its upper half's turned from how it'd be, and the lower half on top of that: turn vectors)
     private Vector3 upperSpeed, bendSpeed;
-    internal bool On;
+    internal bool On, Held;                      // (Held: a hand has it now)
+
+    // (locked in place: it stays turned like that)
+    internal Vector3 KeptUpper, KeptBend;
+    internal bool Locked;
+    internal void Keep() { (KeptUpper, KeptBend, Locked) = (Upper, Bend, true); upperSpeed *= .15f; bendSpeed *= .15f; }
+    internal void Keep(Vector3 upper, Vector3 bend) { if(!On) Start(default); (KeptUpper, KeptBend, Locked) = (upper, bend, true); }
+    /// <summary>Locked off the floor, for a leg: turned far enough that it isn't stood on.</summary>
+    internal bool Raised => On && Locked && KeptUpper.Length() + KeptBend.Length() > .12f;
+    /// <summary>Taken hold of again while it hangs there, or swings back: from where it is.</summary>
+    internal void Again(Vector3 at) => (At, Speed) = (at, default);
 
     internal void Start(Vector3 at) { (At, Speed, On) = (at, default, true); Upper = Bend = upperSpeed = bendSpeed = default; }
 
@@ -208,13 +231,13 @@ internal sealed class LimbPull {
         var steps = Math.Clamp((int)MathF.Ceiling(dt * 240f), 1, 24);
         var h = dt / steps;
         for(var i = 0; i < steps; i++) {
-            upperSpeed = (upperSpeed - Upper * (q * q * h)) / (1f + 2f * through * q * h);
-            bendSpeed = (bendSpeed - Bend * (q * q * h)) / (1f + 2f * q * h);
+            upperSpeed = (upperSpeed - (Locked ? Upper - KeptUpper : Upper) * (q * q * h)) / (1f + 2f * through * q * h);
+            bendSpeed = (bendSpeed - (Locked ? Bend - KeptBend : Bend) * (q * q * h)) / (1f + 2f * q * h);
             Upper += upperSpeed * h;
             Bend += bendSpeed * h;
         }
         if(!float.IsFinite(Upper.X + Upper.Y + Upper.Z + Bend.X + Bend.Y + Bend.Z)) return On = false;
-        return On = MathF.Max(Upper.Length(), Bend.Length()) > .002f || MathF.Max(upperSpeed.Length(), bendSpeed.Length()) > .015f;
+        return On = Locked || MathF.Max(Upper.Length(), Bend.Length()) > .002f || MathF.Max(upperSpeed.Length(), bendSpeed.Length()) > .015f;
     }
 
     /// <summary>No further from where the limb hangs than it's long, nor nearer than it folds.</summary>
@@ -244,6 +267,14 @@ internal sealed class FeetAfter {
     internal bool Home => way[0] >= 1f && way[1] >= 1f && at[0] == Vector3.Zero && at[1] == Vector3.Zero;
     internal void Stop() { Array.Clear(at); Array.Fill(way, 1f); still = 0; }
 
+    // (locked in place: they stand where they stand - no step to be better under the hips)
+    private readonly Vector3[] kept = new Vector3[2];
+    internal bool Locked { get; private set; }
+    internal void Keep() { for(var side = 0; side < 2; side++) kept[side] = way[side] < 1f ? to[side] : at[side]; Locked = true; }
+    internal void Keep(Vector3 left, Vector3 right) => (kept[0], kept[1], Locked) = (left with { Y = 0 }, right with { Y = 0 }, true);
+    internal void Unlock() => Locked = false;
+    internal Vector3 Kept(int side) => kept[side];
+
     /// <summary>A while on. Shift: how far the hips have gone, and how fast they go. Held: something's pulling. Free: a foot that isn't on the floor (it's what's held).</summary>
     internal void Step(float dt, Vector3 shift, Vector3 speed, float unit, bool held, int free = -1) {
         if(!(dt > 0f)) return;
@@ -254,11 +285,19 @@ internal sealed class FeetAfter {
             if(side == free) { (at[side], way[side]) = (shift, 1f); continue; }
             if(way[side] >= 1f) continue;
             // (it lands where the hips will be by then)
-            to[side] = shift + speed * (.5f * takes[side]);
+            to[side] = Locked && !held ? kept[side] : shift + speed * (.5f * takes[side]);
             way[side] = MathF.Min(1f, way[side] + dt / takes[side]);
             at[side] = Vector3.Lerp(from[side], to[side], BodyMath.Smooth(way[side]));
         }
         if((free != 0 && way[0] < .72f) || (free != 1 && way[1] < .72f)) return;   // (one at a time, near enough)
+        if(Locked && !held) {
+            for(var side = 0; side < 2; side++) {
+                if(side == free || way[side] < 1f || Vector3.Distance(at[side], kept[side]) < 1e-3f * unit) continue;
+                (from[side], to[side], way[side], takes[side], last) = (at[side], kept[side], 0f, .3f, side);
+                break;
+            }
+            return;
+        }
         var goes = -1;
         var most = (still < .25f ? Far : held ? Lean : Tidy) * unit;
         for(var i = 0; i < 2; i++) {

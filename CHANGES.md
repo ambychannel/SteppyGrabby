@@ -2,6 +2,36 @@
 
 Modified from Slappy & Grabby 0.1.1933 (commit a2d3036) on 28 December 2026.
 
+## 1.4.0
+
+- Whoever you grab walks along with you, for real and in step, as on a leash or hand in hand. They keep the place they had against you when you took hold, and the way they faced. You turn and they go round with you; pull them further than they bend and they step there.
+- It goes by their Leash permission: it's the same thing done to them. Not ticked, they're asked. A no, or "Pairs can move me" off, and your grab only bends them. Both need 1.4.0.
+- Walked along, your own keys don't move you. `/slappy stop` or the let go key gets you free.
+- "They walk along with you" in Moves & marks, a button on the Quick Bar and `/slappy grab walk` switch it off: a grab then works as in 1.3.0.
+- Not in duties, PvP or GPose, nor mounted or carrying: there a grab only bends.
+
+New in `source/Fork`: `ForkGrabWalk.cs`. Changed files of the original: `LeadWalk.cs`, `WalkWithPair.cs`, `LeadSwap.cs`, `LeashConsent.cs`, `PairBreak.cs`, `Watchers.cs`, `HandConsent.cs`.
+
+## 1.3.0
+
+Put right:
+
+- Arms don't stretch unless you want it: 0% as it comes, and settings kept from 1.2.0 are put back to 0% once. The slider's still there.
+- The marks' colour is your own blood now: it's on every bite, scratch and slap mark on **you**, whoever leaves it. On others it's the colour they've set.
+- Bites no longer ask by themselves. They go by the Kiss permission, as they did in the original.
+
+New:
+
+- Slaps redden the skin: one spot slapped over and over. After how many, and how red, are sliders. Every screen counts the slaps it sees, so nothing's sent for it.
+- Kisses on skin leave lipstick in the colour the kisser wears, read from the character as it's drawn. Not mouth to mouth. For make-up painted into a face mod there's a colour of your own to set.
+- Biting shows a gauge. Keep the button down and draw the mouse down to bite harder. Past the line the skin breaks and it bleeds, down the skin as you're stood or lie. How much your skin takes is yours to set; at 100% it never bleeds.
+- Lock in place: whoever's been moved with Grab stays as they were put. Either of you can lock and unlock either of you, with a button, a key or `/slappy stay` and `/slappy stay me`. Moved again while locked, they stay where they're let go of. "Let go of all" unlocks you.
+- Marks stay in their place through a change of outfit, and all of them are on bare skin only.
+
+Pairs need 1.3.0 too, to see locks, lipstick, blood and each other's blood colour.
+
+New in `source/Fork`: `ForkLock.cs`, `ForkPrints.cs`. Changed files of the original: `Kiss.cs`, `Interaction.cs`, `HandConsent.cs`, `KeyCombos.cs`, `SettingsCatalog.cs`.
+
 ## 1.2.0
 
 (1.1.0 was never published: what it had is in here, but for its automatic helpers.)
